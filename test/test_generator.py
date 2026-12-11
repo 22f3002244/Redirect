@@ -239,13 +239,35 @@ def test_outputs_render_for_each_database_dialect(users, framework, database_dia
             DATABASE_DIALECTS[database_dialect]["url_example"] in note
             for note in result["notes"]
         )
-    else:
+    elif framework == "Express.js":
         assert 'require("knex")' in code
         assert f'const client = "{DATABASE_DIALECTS[database_dialect]["knex_client"]}"' in code
         assert any(
             DATABASE_DIALECTS[database_dialect]["node_url_example"] in note
             for note in result["notes"]
         )
+    else:
+        assert 'from "knex"' in code
+        assert f'client: "{DATABASE_DIALECTS[database_dialect]["knex_client"]}"' in code
+        assert any(
+            DATABASE_DIALECTS[database_dialect]["node_url_example"] in note
+            for note in result["notes"]
+        )
+
+
+@pytest.mark.parametrize("auth", list(AUTH_KEYS))
+def test_nestjs_generates_guarded_controller(users, auth):
+    result = render("NestJS", users, "POST", auth, "crud")
+    code = result["files"][0]["code"]
+    assert result["files"][0]["name"] == "users.controller.ts"
+    assert '@Controller("users")' in code
+    assert "@UseGuards(GeneratedAuthGuard)" in code
+    assert "@Post()" in code
+    assert "@Get(\":id\")" in code
+    assert "@Put(\":id\")" in code
+    assert "@Patch(\":id\")" in code
+    assert "@Delete(\":id\")" in code
+    assert "DATABASE_URL" in "\n".join(result["notes"])
 
 
 def test_unsupported_mode_is_rejected(users):

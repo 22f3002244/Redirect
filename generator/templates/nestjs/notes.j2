@@ -1,0 +1,11 @@
+Install: npm install @nestjs/common @nestjs/core @nestjs/platform-express reflect-metadata rxjs knex {{ database.node_package }}{% if auth_key == "token" %} jsonwebtoken @types/jsonwebtoken{% elif auth_key == "session" %} express-session @types/express-session{% endif %}
+Ensure experimentalDecorators and emitDecoratorMetadata are enabled in tsconfig.json.
+Register {{ table.class_name }}Controller in the module controllers and GeneratedAuthGuard in providers.
+Route prefix: /{{ table.slug }}
+Environment: DATABASE_URL{% if auth_key == "token" %}, JWT_SECRET{% elif auth_key == "oauth" %}, OAUTH_USERINFO_URL (Node 18+){% elif auth_key == "apikey" %}, API_KEYS (comma separated){% endif %}
+Database dialect: {{ database.label }} (Knex client: {{ database.knex_client }})
+DATABASE_URL example: {{ database.node_url_example }}
+{% if auth_key == "session" %}
+Configure express-session middleware and set req.session.userId after login.
+{% endif %}
+Generated output uses Knex; import the controller into your NestJS module and configure JSON body parsing and the selected database driver.

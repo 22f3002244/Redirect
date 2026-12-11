@@ -1,0 +1,349 @@
+import {
+  CanActivate,
+  Controller,
+  ExecutionContext,
+  Injectable,
+  Res,
+  UnauthorizedException,
+  UseGuards,
+{% if auth_key == "oauth" %}
+  ServiceUnavailableException,
+{% endif %}
+{% if "GET" in methods %}
+  Get,
+  Query,
+{% endif %}
+{% if "GET" in methods or "PUT" in methods or "PATCH" in methods or "DELETE" in methods %}
+  Param,
+{% endif %}
+{% if "POST" in methods or "PUT" in methods or "PATCH" in methods %}
+  Body,
+{% endif %}
+{% if "POST" in methods %}
+  Post,
+{% endif %}
+{% if "PUT" in methods %}
+  Put,
+{% endif %}
+{% if "PATCH" in methods %}
+  Patch,
+{% endif %}
+{% if "DELETE" in methods %}
+  Delete,
+{% endif %}
+} from "@nestjs/common";
+import type { OnModuleDestroy } from "@nestjs/common";
+import type { Request, Response } from "express";
+import knexFactory from "knex";
+import type { Knex } from "knex";
+{% if auth_key == "token" %}
+import * as jwt from "jsonwebtoken";
+{% elif auth_key == "apikey" %}
+import { timingSafeEqual } from "node:crypto";
+{% endif %}
+
+type ApiRequest = Request & {
+  session?: { userId?: string };
+  claims?: unknown;
+  user?: unknown;
+};
+
+type ApiResult = {
+  data: unknown;
+  message?: string;
+  status?: number;
+};
+
+class ApiError extends Error {
+  constructor(public readonly status: number, message: string) {
+    super(message);
+  }
+}
+
+function databaseConnection(): Knex.Config["connection"] {
+  const databaseUrl = process.env.DATABASE_URL;
+  if (!databaseUrl) {
+    throw new Error("DATABASE_URL is required");
+  }
+{% if database_key == "sqlite" %}
+  return databaseUrl.replace(/^sqlite:\/\/\/?/, "");
+{% elif database_key == "sqlserver" %}
+  const url = new URL(databaseUrl);
+  return {
+    server: url.hostname,
+    port: Number(url.port || 1433),
+    user: decodeURIComponent(url.username),
+    password: decodeURIComponent(url.password),
+    database: decodeURIComponent(url.pathname.replace(/^\//, "")),
+    options: {
+      encrypt: url.searchParams.get("encrypt") !== "false",
+      trustServerCertificate: url.searchParams.get("trustServerCertificate") === "true"
+    }
+  };
+{% elif database_key == "oracle" %}
+  const url = new URL(databaseUrl);
+  return {
+    user: decodeURIComponent(url.username),
+    password: decodeURIComponent(url.password),
+    connectString: `${url.hostname}:${url.port || 1521}/${url.searchParams.get("service_name") || url.pathname.replace(/^\//, "")}`
+  };
+{% else %}
+  return databaseUrl;
+{% endif %}
+}
+
+function isConstraintError(error: unknown): boolean {
+  if (!(error instanceof Error)) {
+    return false;
+  }
+  const databaseError = error as Error & { code?: string; number?: number };
+  return (
+    (databaseError.code !== undefined && String(databaseError.code).startsWith("23")) ||
+    ["ER_DUP_ENTRY", "ORA-00001"].includes(databaseError.code || "") ||
+    [2601, 2627].includes(databaseError.number || 0)
+  );
+}
+
+@Injectable()
+export class GeneratedAuthGuard implements CanActivate {
+  async canActivate(context: ExecutionContext): Promise<boolean> {
+    const request = context.switchToHttp().getRequest<ApiRequest>();
+{% if auth_key == "session" %}
+    if (!request.session?.userId) {
+      throw new UnauthorizedException("Authentication required");
+    }
+{% elif auth_key == "token" %}
+    const header = request.headers.authorization || "";
+    if (!header.startsWith("Bearer ")) {
+      throw new UnauthorizedException("Missing bearer token");
+    }
+    try {
+      request.claims = jwt.verify(
+        header.slice(7),
+        process.env.JWT_SECRET || "",
+        { algorithms: ["HS256"] }
+      );
+    } catch {
+      throw new UnauthorizedException("Invalid or expired token");
+    }
+{% elif auth_key == "oauth" %}
+    const header = request.headers.authorization || "";
+    if (!header.startsWith("Bearer ")) {
+      throw new UnauthorizedException("Missing bearer token");
+    }
+    let user: unknown;
+    try {
+      const response = await fetch(process.env.OAUTH_USERINFO_URL || "", {
+        headers: { Authorization: header }
+      });
+      if (!response.ok) {
+        throw new UnauthorizedException("Invalid access token");
+      }
+      user = await response.json();
+    } catch (error) {
+      if (error instanceof UnauthorizedException) {
+        throw error;
+      }
+      throw new ServiceUnavailableException("Authentication service unavailable");
+    }
+    request.user = user;
+{% elif auth_key == "apikey" %}
+    const key = request.header("X-API-Key") || "";
+    const apiKeys = (process.env.API_KEYS || "").split(",").filter(Boolean);
+    const supplied = Buffer.from(key);
+    const valid = apiKeys.some((candidate) => {
+      const expected = Buffer.from(candidate);
+      return supplied.length === expected.length && timingSafeEqual(supplied, expected);
+    });
+    if (!valid) {
+      throw new UnauthorizedException("Invalid API key");
+    }
+{% endif %}
+    return true;
+  }
+}
+
+{% if "POST" in methods %}
+const CREATE_FIELDS = {{ table.writable_names | jsonlist }};
+const REQUIRED_FIELDS = {{ table.required_names | jsonlist }};
+{% endif %}
+{% if "PUT" in methods or "PATCH" in methods %}
+const UPDATE_FIELDS = {{ table.updatable_names | jsonlist }};
+{% endif %}
+{% if "PUT" in methods %}
+const UPDATE_REQUIRED = {{ table.update_required_names | jsonlist }};
+{% endif %}
+
+@Controller("{{ table.slug }}")
+@UseGuards(GeneratedAuthGuard)
+export class {{ table.class_name }}Controller implements OnModuleDestroy {
+  private readonly db: Knex = knexFactory({
+    client: "{{ database.knex_client }}",
+    connection: databaseConnection(){% if database_key == "sqlite" %},
+    useNullAsDefault: true{% endif %}
+  });
+
+  async onModuleDestroy(): Promise<void> {
+    await this.db.destroy();
+  }
+
+  private async handle(
+    response: Response,
+    operation: () => Promise<ApiResult>
+  ): Promise<Response> {
+    try {
+      const result = await operation();
+      return response.status(result.status || 200).json({
+        success: true,
+        message: result.message || "OK",
+        data: result.data
+      });
+    } catch (error) {
+      const status = error instanceof ApiError
+        ? error.status
+        : isConstraintError(error) ? 409 : 500;
+      const message = error instanceof ApiError
+        ? error.message
+        : isConstraintError(error)
+          ? "Record violates a database constraint"
+          : "Internal server error";
+      return response.status(status).json({ success: false, message, data: null });
+    }
+  }
+{% if "GET" in methods %}
+
+  @Get()
+  async list(
+    @Query("limit") limit: string,
+    @Query("offset") offset: string,
+    @Res() response: Response
+  ): Promise<Response> {
+    return this.handle(response, async () => {
+      const pageSize = Math.min(Math.max(Number.parseInt(limit || "50", 10) || 50, 1), 200);
+      const pageOffset = Math.max(Number.parseInt(offset || "0", 10) || 0, 0);
+      const rows = await this.db("{{ table.name }}")
+        .select({{ table.names | jsonlist }})
+        .orderBy("{{ table.pk.name }}")
+        .limit(pageSize)
+        .offset(pageOffset);
+      return { data: rows };
+    });
+  }
+
+  @Get(":id")
+  async getOne(@Param("id") id: string, @Res() response: Response): Promise<Response> {
+    return this.handle(response, async () => {
+      const row = await this.db("{{ table.name }}")
+        .select({{ table.names | jsonlist }})
+        .where("{{ table.pk.name }}", id)
+        .first();
+      if (!row) {
+        throw new ApiError(404, "Not found");
+      }
+      return { data: row };
+    });
+  }
+{% endif %}
+{% if "POST" in methods %}
+
+  @Post()
+  async create(@Body() body: Record<string, unknown>, @Res() response: Response): Promise<Response> {
+    return this.handle(response, async () => {
+      const payload = body || {};
+      const missing = REQUIRED_FIELDS.filter((name) => payload[name] === undefined || payload[name] === null);
+      if (missing.length > 0) {
+        throw new ApiError(400, `Missing fields: ${missing.join(", ")}`);
+      }
+      const fields = CREATE_FIELDS.filter((name) => payload[name] !== undefined);
+      if (fields.length === 0) {
+        throw new ApiError(400, "No fields provided");
+      }
+      const values = Object.fromEntries(fields.map((name) => [name, payload[name]]));
+{% if database_key == "mysql" %}
+      const inserted = await this.db("{{ table.name }}").insert(values);
+{% else %}
+      const inserted = await this.db("{{ table.name }}").insert(values).returning("{{ table.pk.name }}");
+{% endif %}
+      const first = Array.isArray(inserted) ? inserted[0] : inserted;
+      const returnedId = first && typeof first === "object"
+        ? first["{{ table.pk.name }}"] ?? first["{{ table.pk.name | upper }}"]
+        : first;
+      const rawId = values["{{ table.pk.name }}"] ?? returnedId;
+      if (typeof rawId !== "string" && typeof rawId !== "number") {
+        throw new Error("The database did not return the inserted primary key");
+      }
+      const row = await this.db("{{ table.name }}")
+        .where("{{ table.pk.name }}", rawId)
+        .first();
+      return { data: row, message: "Created", status: 201 };
+    });
+  }
+{% endif %}
+{% if "PUT" in methods %}
+
+  @Put(":id")
+  async replace(
+    @Param("id") id: string,
+    @Body() body: Record<string, unknown>,
+    @Res() response: Response
+  ): Promise<Response> {
+    return this.handle(response, async () => {
+      const payload = body || {};
+      const missing = UPDATE_REQUIRED.filter((name) => payload[name] === undefined || payload[name] === null);
+      if (missing.length > 0) {
+        throw new ApiError(400, `Missing fields: ${missing.join(", ")}`);
+      }
+      if (UPDATE_FIELDS.length === 0) {
+        throw new ApiError(400, "No updatable fields");
+      }
+      const values = Object.fromEntries(UPDATE_FIELDS.map((name) => [name, payload[name]]));
+      await this.db("{{ table.name }}").where("{{ table.pk.name }}", id).update(values);
+      const row = await this.db("{{ table.name }}").where("{{ table.pk.name }}", id).first();
+      if (!row) {
+        throw new ApiError(404, "Not found");
+      }
+      return { data: row, message: "Updated" };
+    });
+  }
+{% endif %}
+{% if "PATCH" in methods %}
+
+  @Patch(":id")
+  async update(
+    @Param("id") id: string,
+    @Body() body: Record<string, unknown>,
+    @Res() response: Response
+  ): Promise<Response> {
+    return this.handle(response, async () => {
+      const payload = body || {};
+      const values = Object.fromEntries(
+        UPDATE_FIELDS.filter((name) => payload[name] !== undefined)
+          .map((name) => [name, payload[name]])
+      );
+      if (Object.keys(values).length === 0) {
+        throw new ApiError(400, "No updatable fields provided");
+      }
+      await this.db("{{ table.name }}").where("{{ table.pk.name }}", id).update(values);
+      const row = await this.db("{{ table.name }}").where("{{ table.pk.name }}", id).first();
+      if (!row) {
+        throw new ApiError(404, "Not found");
+      }
+      return { data: row, message: "Updated" };
+    });
+  }
+{% endif %}
+{% if "DELETE" in methods %}
+
+  @Delete(":id")
+  async remove(@Param("id") id: string, @Res() response: Response): Promise<Response> {
+    return this.handle(response, async () => {
+      const row = await this.db("{{ table.name }}").where("{{ table.pk.name }}", id).first();
+      if (!row) {
+        throw new ApiError(404, "Not found");
+      }
+      await this.db("{{ table.name }}").where("{{ table.pk.name }}", id).del();
+      return { data: null, message: "Deleted" };
+    });
+  }
+{% endif %}
+}

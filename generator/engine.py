@@ -33,6 +33,7 @@ FRAMEWORKS = {
     "Flask": Framework("flask", "py", "{slug}_routes", tests="python_tests.j2"),
     "FastAPI": Framework("fastapi", "py", "{slug}_router", tests="python_tests.j2"),
     "Express.js": Framework("express", "js", "{slug}.routes", modes=("endpoint", "crud")),
+    "NestJS": Framework("nestjs", "ts", "{slug}.controller", modes=("endpoint", "crud")),
 }
 
 DATABASE_DIALECTS = {

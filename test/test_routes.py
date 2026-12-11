@@ -106,6 +106,26 @@ def test_generate_returns_files_and_notes(client):
     assert body["notes"]
 
 
+def test_generate_returns_nestjs_controller(client):
+    assert upload(client).status_code == 201
+    response = client.post(
+        "/api/generate-code",
+        json={
+            "table_name": "users",
+            "method": "POST",
+            "auth_mode": "Token",
+            "language": "NestJS",
+            "database_dialect": "sqlite",
+            "output_mode": "crud",
+        },
+    )
+    body = response.get_json()
+    assert response.status_code == 200
+    assert body["files"][0]["name"] == "users.controller.ts"
+    assert '@Controller("users")' in body["files"][0]["code"]
+    assert body["database_dialect"] == "sqlite"
+
+
 @pytest.mark.parametrize("database_dialect", ["postgresql", "mysql", "sqlite", "sqlserver", "oracle"])
 def test_generate_accepts_database_dialects(client, database_dialect):
     assert upload(client).status_code == 201
