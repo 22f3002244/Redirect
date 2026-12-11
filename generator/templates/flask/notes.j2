@@ -1,8 +1,9 @@
-Install: pip install flask sqlalchemy{% if auth_key == "token" %} pyjwt{% elif auth_key == "oauth" %} requests{% endif %} and a database driver
-Register: app.register_blueprint(bp)
-Environment: DATABASE_URL{% if auth_key == "token" %}, JWT_SECRET{% elif auth_key == "oauth" %}, OAUTH_USERINFO_URL{% elif auth_key == "apikey" %}, API_KEYS (comma separated){% endif %}
+Install: pip install flask sqlalchemy{% if auth_key == "token" %} pyjwt{% elif auth_key == "oauth" %} requests{% endif %}{% if database.python_package %} {{ database.python_package }}{% endif %}{{ "\n" }}
+Register: app.register_blueprint(bp){{ "\n" }}
+Environment: DATABASE_URL{% if auth_key == "token" %}, JWT_SECRET{% elif auth_key == "oauth" %}, OAUTH_USERINFO_URL{% elif auth_key == "apikey" %}, API_KEYS (comma separated){% endif %}{{ "\n" }}
+Database URL example: {{ database.url_example }}{{ "\n" }}
 
 {% if auth_key == "session" %}
-Set app.secret_key and store user_id in the session at login
+Set app.secret_key and store user_id in the session at login{{ "\n" }}
 {% endif %}
-Writes use RETURNING: PostgreSQL, SQLite 3.35+ and MariaDB 10.5+ are supported
+Queries use SQLAlchemy Core so pagination, inserts, and updates are adapted to the selected dialect.{{ "\n" }}

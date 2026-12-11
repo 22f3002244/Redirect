@@ -9,7 +9,7 @@ from flask_limiter.util import get_remote_address
 from sqlalchemy import text
 from werkzeug.utils import secure_filename
 
-from generator import FRAMEWORKS, GenerationError, find_table, parse_schema, render
+from generator import DATABASE_DIALECTS, FRAMEWORKS, GenerationError, find_table, parse_schema, render
 from models.db import Project, db
 
 load_dotenv()
@@ -17,7 +17,7 @@ load_dotenv()
 main = Blueprint("main", __name__)
 limiter = Limiter(key_func=get_remote_address, default_limits=[])
 
-ALLOWED_EXTENSIONS = {"sql", "prisma"}
+ALLOWED_EXTENSIONS = {"sql", "prisma", "ts", "js", "py", "cs"}
 MAX_FILE_SIZE = 5 * 1024 * 1024
 PROJECT_TTL = timedelta(hours=24)
 SAMPLE_SCHEMA = """CREATE TABLE users (
@@ -137,6 +137,7 @@ def generator():
         project_id=project_id,
         schema_preview=schema_preview,
         frameworks=[(name, framework.modes) for name, framework in FRAMEWORKS.items()],
+        database_dialects=[(key, value["label"]) for key, value in DATABASE_DIALECTS.items()],
     )
 
 
@@ -186,9 +187,12 @@ def generate_code():
     auth_mode = data.get("auth_mode")
     language = data.get("language")
     output_mode = data.get("output_mode", "endpoint")
+    database_dialect = data.get("database_dialect", "postgresql")
 
     if not all([table_name, method, auth_mode, language]):
         return jsonify({"success": False, "error": "Missing required parameters"}), 400
+    if not isinstance(database_dialect, str) or database_dialect not in DATABASE_DIALECTS:
+        return jsonify({"success": False, "error": "Unsupported database dialect"}), 400
     project = session_project()
     if not project:
         return jsonify({"success": False, "error": "Project not found or session expired"}), 404
@@ -196,7 +200,7 @@ def generate_code():
     if table is None:
         return jsonify({"success": False, "error": "Selected table was not found in the schema"}), 400
     try:
-        result = render(language, table, method, auth_mode, output_mode)
+        result = render(language, table, method, auth_mode, output_mode, database_dialect)
     except GenerationError as exc:
         return jsonify({"success": False, "error": str(exc)}), 400
     return jsonify({"success": True, **result}), 200

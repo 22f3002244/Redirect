@@ -164,7 +164,7 @@
     <!-- Hero -->
     <section class="hero text-center">
         <div class="container">
-            <h1>Generate REST APIs from SQL</h1>
+            <h1>Generate REST APIs from Database Schemas</h1>
             <p class="mt-3">
                 Automatically create secure, production-ready REST APIs from SQL schemas,
                 ORM models, or database tables.
@@ -172,7 +172,7 @@
 
             <div class="mt-4">
                 <a href="#" class="btn btn-primary btn-lg me-2" data-bs-toggle="modal"
-                    data-bs-target="#uploadModal">Upload SQL</a>
+                    data-bs-target="#uploadModal">Upload Schema</a>
                 <button class="btn btn-outline-secondary btn-lg" id="sampleBtn">Try Sample Schema</button>
             </div>
         </div>
@@ -194,7 +194,7 @@
                         <i class="bi bi-database fs-4 text-muted"></i>
                         <h5 class="mt-3">SQL & database Input</h5>
                         <p class="muted">
-                            Upload SQL schema and select tables to generate APIs instantly.
+                            Upload SQL, Prisma, ORM model, or entity files to generate APIs.
                         </p>
                     </div>
                 </div>
@@ -231,13 +231,13 @@
             <div class="modal-content p-1">
                 <div class="modal-body">
                     <label class="upload-box text-center w-100">
-                        <input type="file" id="fileInput" hidden accept=".sql,.prisma" />
+                        <input type="file" id="fileInput" hidden accept=".sql,.prisma,.ts,.js,.py,.cs" />
 
                         <div class="plus-icon">+</div>
                         <div class="upload-title">Upload file</div>
 
                         <small class="text-muted d-block mt-1">
-                            Supported: .sql, .prisma
+                            Supported: .sql, .prisma, .ts, .js, .py, .cs
                         </small>
 
                         <div class="file-name" id="fileName"></div>
@@ -255,7 +255,7 @@
         const uploadModal = document.getElementById('uploadModal');
 
         const MAX_SIZE_MB = 5;
-        const allowedExtensions = ['sql', 'prisma'];
+        const allowedExtensions = ['sql', 'prisma', 'ts', 'js', 'py', 'cs'];
 
         fileInput.addEventListener('change', async () => {
             errorText.style.display = 'none';

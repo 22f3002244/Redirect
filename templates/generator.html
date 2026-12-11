@@ -251,6 +251,15 @@
                 </div>
 
                 <div>
+                    <label class="label">Database</label>
+                    <select class="select" id="databaseDialect">
+                        {% for key, label in database_dialects %}
+                        <option value="{{ key }}" {% if key == 'postgresql' %}selected{% endif %}>{{ label }}</option>
+                        {% endfor %}
+                    </select>
+                </div>
+
+                <div>
                     <label class="label">Framework</label>
                     <select class="select" id="language">
                         <option value="" disabled selected>Select Framework</option>
@@ -343,6 +352,7 @@
                 const method = document.getElementById('httpMethod').value;
                 const auth = document.getElementById('authMode').value;
                 const lang = document.getElementById('language').value;
+                const databaseDialect = document.getElementById('databaseDialect').value;
                 const outputMode = document.getElementById('outputMode').value;
 
                 if (!table || !method || !lang) {
@@ -383,6 +393,7 @@
                             method: method,
                             auth_mode: auth,
                             language: lang,
+                            database_dialect: databaseDialect,
                             output_mode: outputMode,
                         })
                     });

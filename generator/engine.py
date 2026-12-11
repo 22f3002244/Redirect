@@ -35,6 +35,54 @@ FRAMEWORKS = {
     "Express.js": Framework("express", "js", "{slug}.routes", modes=("endpoint", "crud")),
 }
 
+DATABASE_DIALECTS = {
+    "postgresql": {
+        "label": "PostgreSQL",
+        "python_driver": "postgresql+psycopg2",
+        "python_package": "psycopg2-binary",
+        "knex_client": "pg",
+        "node_package": "pg",
+        "url_example": "postgresql+psycopg2://user:password@host/database",
+        "node_url_example": "postgres://user:password@host/database",
+    },
+    "mysql": {
+        "label": "MySQL / MariaDB",
+        "python_driver": "mysql+pymysql",
+        "python_package": "PyMySQL",
+        "knex_client": "mysql2",
+        "node_package": "mysql2",
+        "url_example": "mysql://user:password@host/database",
+        "node_url_example": "mysql://user:password@host/database",
+    },
+    "sqlite": {
+        "label": "SQLite",
+        "python_driver": "sqlite",
+        "python_package": "",
+        "knex_client": "better-sqlite3",
+        "node_package": "better-sqlite3",
+        "url_example": "sqlite:///path/to/database.db",
+        "node_url_example": "sqlite:///path/to/database.db",
+    },
+    "sqlserver": {
+        "label": "Microsoft SQL Server",
+        "python_driver": "mssql+pyodbc",
+        "python_package": "pyodbc",
+        "knex_client": "mssql",
+        "node_package": "mssql",
+        "url_example": "mssql+pyodbc://user:password@host/database?driver=ODBC+Driver+18+for+SQL+Server",
+        "node_url_example": "mssql://user:password@host:1433/database?encrypt=true",
+    },
+    "oracle": {
+        "label": "Oracle",
+        "python_driver": "oracle+oracledb",
+        "python_package": "oracledb",
+        "knex_client": "oracledb",
+        "node_package": "oracledb",
+        "url_example": "oracle+oracledb://user:password@host:1521/?service_name=service",
+        "node_url_example": "oracle://user:password@host:1521/service",
+    },
+}
+
 
 def pyrepr(value):
     if isinstance(value, bool):
@@ -95,10 +143,13 @@ def _clean(source):
     return re.sub(r"\n{4,}", "\n\n\n", source).strip() + "\n"
 
 
-def render(framework_name, table, method, auth_name, mode):
+def render(framework_name, table, method, auth_name, mode, database_dialect="postgresql"):
     framework = FRAMEWORKS.get(framework_name)
     if framework is None:
         raise GenerationError("Framework is not supported yet")
+    database = DATABASE_DIALECTS.get(database_dialect)
+    if database is None:
+        raise GenerationError("Unsupported database dialect")
     if method not in METHODS:
         raise GenerationError("Invalid HTTP method")
     auth_key = AUTH_KEYS.get(auth_name)
@@ -126,6 +177,8 @@ def render(framework_name, table, method, auth_name, mode):
         "mode": mode,
         "auth_key": auth_key,
         "module": module,
+        "database": database,
+        "database_key": database_dialect,
         "has_body": body_methods,
         "writes": methods != ["GET"],
         "typing_names": [n for n, needed in (("Any", uses_any), ("Optional", optional)) if needed],
@@ -147,4 +200,13 @@ def render(framework_name, table, method, auth_name, mode):
         for line in env.get_template(f"{framework.key}/notes.j2").render(context).splitlines()
         if line.strip()
     ]
-    return {"files": files, "notes": notes, "language": framework_name, "output_mode": mode}
+    notes.extend(table.notes)
+    if not any(column.primary for column in table.columns):
+        notes.append("No primary key was detected; generated routes use the first column as the record key.")
+    return {
+        "files": files,
+        "notes": notes,
+        "language": framework_name,
+        "output_mode": mode,
+        "database_dialect": database_dialect,
+    }

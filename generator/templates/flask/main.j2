@@ -1,11 +1,9 @@
 {% import "flask/auth.j2" as auth %}
 {% set t = table.slug %}
-{% set cols = table.names | join(", ") %}
 {% set pk = table.pk %}
 {% set item = "<int:item_id>" if pk | pytype == "int" else "<item_id>" %}
 {% set needs_request = auth_key != "session" or methods != ["DELETE"] %}
 {% set flask_names = ["Blueprint"] + (["g"] if auth_key in ["token", "oauth"] else []) + ["jsonify"] + (["request"] if needs_request else []) + (["session"] if auth_key == "session" else []) %}
-{% macro assignments() %}{% for c in table.updatable %}{{ c.name }} = :{{ c.name }}{% if not loop.last %}, {% endif %}{% endfor %}{% endmacro %}
 {% if auth_key == "apikey" %}
 import hmac
 {% endif %}
@@ -18,15 +16,13 @@ import jwt
 import requests
 {% endif %}
 from flask import {{ flask_names | join(", ") }}
-from sqlalchemy import create_engine, text
+from sqlalchemy import MetaData, Table, create_engine, delete, insert, select, update
 {% if writes %}
 from sqlalchemy.exc import IntegrityError
 {% endif %}
-from sqlalchemy.orm import sessionmaker
 
 engine = create_engine(os.environ["DATABASE_URL"])
-SessionLocal = sessionmaker(bind=engine)
-
+metadata = MetaData()
 bp = Blueprint("{{ t }}", __name__, url_prefix="/{{ t }}")
 
 {% if "POST" in methods %}
@@ -39,6 +35,10 @@ UPDATE_FIELDS = {{ table.updatable_names | jsonlist }}
 {% if "PUT" in methods %}
 UPDATE_REQUIRED = {{ table.update_required_names | jsonlist }}
 {% endif %}
+
+
+def get_table(connection):
+    return Table("{{ table.name }}", metadata, autoload_with=connection)
 
 
 def ok(data=None, message="OK", status=200):
@@ -58,31 +58,25 @@ def fail(message, status):
 def list_{{ t }}():
     limit = min(max(request.args.get("limit", 50, type=int), 1), 200)
     offset = max(request.args.get("offset", 0, type=int), 0)
-    db = SessionLocal()
-    try:
-        rows = db.execute(
-            text("SELECT {{ cols }} FROM {{ table.name }} ORDER BY {{ pk.name }} LIMIT :limit OFFSET :offset"),
-            {"limit": limit, "offset": offset},
+    with engine.connect() as connection:
+        model = get_table(connection)
+        rows = connection.execute(
+            select(model).order_by(model.c["{{ pk.name }}"]).limit(limit).offset(offset)
         ).mappings().all()
-        return ok([dict(row) for row in rows])
-    finally:
-        db.close()
+    return ok([dict(row) for row in rows])
 
 
 @bp.get("/{{ item }}")
 @require_auth
 def get_{{ t }}_by_id(item_id):
-    db = SessionLocal()
-    try:
-        row = db.execute(
-            text("SELECT {{ cols }} FROM {{ table.name }} WHERE {{ pk.name }} = :_pk"),
-            {"_pk": item_id},
+    with engine.connect() as connection:
+        model = get_table(connection)
+        row = connection.execute(
+            select(model).where(model.c["{{ pk.name }}"] == item_id)
         ).mappings().first()
-        if row is None:
-            return fail("Not found", 404)
-        return ok(dict(row))
-    finally:
-        db.close()
+    if row is None:
+        return fail("Not found", 404)
+    return ok(dict(row))
 {% endif %}
 {% if "POST" in methods %}
 
@@ -99,21 +93,19 @@ def create_{{ t }}():
     values = {name: payload[name] for name in CREATE_FIELDS if name in payload}
     if not values:
         return fail("No fields provided", 400)
-    columns = ", ".join(values)
-    placeholders = ", ".join(":" + name for name in values)
-    db = SessionLocal()
     try:
-        row = db.execute(
-            text(f"INSERT INTO {{ table.name }} ({columns}) VALUES ({placeholders}) RETURNING {{ cols }}"),
-            values,
-        ).mappings().first()
-        db.commit()
-        return ok(dict(row), "Created", 201)
+        with engine.begin() as connection:
+            model = get_table(connection)
+            result = connection.execute(insert(model).values(**values))
+            item_id = values.get("{{ pk.name }}")
+            if item_id is None:
+                item_id = result.inserted_primary_key[0]
+            row = connection.execute(
+                select(model).where(model.c["{{ pk.name }}"] == item_id)
+            ).mappings().first()
     except IntegrityError:
-        db.rollback()
         return fail("Record violates a database constraint", 409)
-    finally:
-        db.close()
+    return ok(dict(row), "Created", 201)
 {% endif %}
 {% if "PUT" in methods %}
 
@@ -127,24 +119,23 @@ def replace_{{ t }}(item_id):
     missing = [name for name in UPDATE_REQUIRED if payload.get(name) is None]
     if missing:
         return fail("Missing fields: " + ", ".join(missing), 400)
+    if not UPDATE_FIELDS:
+        return fail("No updatable fields", 400)
     values = {name: payload.get(name) for name in UPDATE_FIELDS}
-    values["_pk"] = item_id
-    db = SessionLocal()
     try:
-        row = db.execute(
-            text("UPDATE {{ table.name }} SET {{ assignments() }} WHERE {{ pk.name }} = :_pk RETURNING {{ cols }}"),
-            values,
-        ).mappings().first()
-        if row is None:
-            db.rollback()
-            return fail("Not found", 404)
-        db.commit()
-        return ok(dict(row), "Updated")
+        with engine.begin() as connection:
+            model = get_table(connection)
+            result = connection.execute(
+                update(model).where(model.c["{{ pk.name }}"] == item_id).values(**values)
+            )
+            if result.rowcount == 0:
+                return fail("Not found", 404)
+            row = connection.execute(
+                select(model).where(model.c["{{ pk.name }}"] == item_id)
+            ).mappings().first()
     except IntegrityError:
-        db.rollback()
         return fail("Record violates a database constraint", 409)
-    finally:
-        db.close()
+    return ok(dict(row), "Updated")
 {% endif %}
 {% if "PATCH" in methods %}
 
@@ -158,24 +149,20 @@ def update_{{ t }}(item_id):
     values = {name: payload[name] for name in UPDATE_FIELDS if name in payload}
     if not values:
         return fail("No updatable fields provided", 400)
-    assignments = ", ".join(f"{name} = :{name}" for name in values)
-    values["_pk"] = item_id
-    db = SessionLocal()
     try:
-        row = db.execute(
-            text(f"UPDATE {{ table.name }} SET {assignments} WHERE {{ pk.name }} = :_pk RETURNING {{ cols }}"),
-            values,
-        ).mappings().first()
-        if row is None:
-            db.rollback()
-            return fail("Not found", 404)
-        db.commit()
-        return ok(dict(row), "Updated")
+        with engine.begin() as connection:
+            model = get_table(connection)
+            result = connection.execute(
+                update(model).where(model.c["{{ pk.name }}"] == item_id).values(**values)
+            )
+            if result.rowcount == 0:
+                return fail("Not found", 404)
+            row = connection.execute(
+                select(model).where(model.c["{{ pk.name }}"] == item_id)
+            ).mappings().first()
     except IntegrityError:
-        db.rollback()
         return fail("Record violates a database constraint", 409)
-    finally:
-        db.close()
+    return ok(dict(row), "Updated")
 {% endif %}
 {% if "DELETE" in methods %}
 
@@ -183,16 +170,15 @@ def update_{{ t }}(item_id):
 @bp.delete("/{{ item }}")
 @require_auth
 def delete_{{ t }}(item_id):
-    db = SessionLocal()
     try:
-        result = db.execute(text("DELETE FROM {{ table.name }} WHERE {{ pk.name }} = :_pk"), {"_pk": item_id})
-        db.commit()
-        if result.rowcount == 0:
-            return fail("Not found", 404)
-        return ok(None, "Deleted")
+        with engine.begin() as connection:
+            model = get_table(connection)
+            result = connection.execute(
+                delete(model).where(model.c["{{ pk.name }}"] == item_id)
+            )
+            if result.rowcount == 0:
+                return fail("Not found", 404)
     except IntegrityError:
-        db.rollback()
         return fail("Record is referenced by other records", 409)
-    finally:
-        db.close()
+    return ok(None, "Deleted")
 {% endif %}

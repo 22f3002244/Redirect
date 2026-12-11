@@ -6,7 +6,7 @@ from sqlglot import exp
 
 IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 INT_TYPES = {"INT", "INTEGER", "BIGINT", "SMALLINT", "TINYINT", "MEDIUMINT", "SERIAL", "BIGSERIAL", "SMALLSERIAL", "INT2", "INT4", "INT8"}
-FLOAT_TYPES = {"FLOAT", "DOUBLE", "DOUBLE PRECISION", "REAL", "DECIMAL", "NUMERIC", "MONEY", "FLOAT4", "FLOAT8"}
+FLOAT_TYPES = {"FLOAT", "DOUBLE", "DOUBLE PRECISION", "REAL", "DECIMAL", "NUMERIC", "NUMBER", "MONEY", "FLOAT4", "FLOAT8"}
 BOOL_TYPES = {"BOOL", "BOOLEAN", "BIT"}
 JSON_TYPES = {"JSON", "JSONB"}
 SERIAL_TYPES = {"SERIAL", "BIGSERIAL", "SMALLSERIAL"}
@@ -55,6 +55,7 @@ class Column:
 class Table:
     name: str
     columns: list = field(default_factory=list)
+    notes: list = field(default_factory=list)
 
     @property
     def pk(self):
@@ -159,7 +160,7 @@ def _table_from_create(statement):
 
 
 def parse_sql(content):
-    for dialect in (None, "mysql", "postgres"):
+    for dialect in ("postgres", "mysql", "sqlite", "tsql", "oracle", None):
         try:
             statements = sqlglot.parse(content, read=dialect)
         except Exception:
@@ -181,8 +182,13 @@ def parse_prisma(content):
     for match in re.finditer(r"^\s*model\s+(\w+)\s*\{(.*?)^\s*\}", content, flags=re.MULTILINE | re.DOTALL):
         name, body = match.groups()
         columns = []
+        table_name = name
         for line in body.splitlines():
             parts = line.split("//")[0].split()
+            table_map = re.search(r'@@map\(\s*["\']([^"\']+)["\']\s*\)', line)
+            if table_map:
+                table_name = table_map.group(1)
+                continue
             if len(parts) < 2 or parts[0].startswith("@@"):
                 continue
             field_name, field_type = parts[0], parts[1]
@@ -194,6 +200,9 @@ def parse_prisma(content):
             else:
                 continue
             attrs = " ".join(parts[2:])
+            column_map = re.search(r'@map\(\s*["\']([^"\']+)["\']\s*\)', attrs)
+            if column_map:
+                field_name = column_map.group(1)
             primary = "@id" in attrs
             columns.append(Column(
                 name=field_name,
@@ -205,15 +214,20 @@ def parse_prisma(content):
                 has_default="@default" in attrs,
             ))
         columns = [c for c in columns if IDENTIFIER.match(c.name)]
-        if columns and IDENTIFIER.match(name):
-            tables[name.lower()] = Table(name, columns)
+        if columns and IDENTIFIER.match(table_name):
+            tables[table_name.lower()] = Table(table_name, columns)
     return tables
 
 
 def parse_schema(content, extension):
+    extension = extension.lower().lstrip(".")
     if extension == "prisma":
         return parse_prisma(content)
-    return parse_sql(content)
+    if extension == "sql":
+        return parse_sql(content)
+    from .model_parsers import parse_model_source
+
+    return parse_model_source(content, extension)
 
 
 def find_table(tables, name):

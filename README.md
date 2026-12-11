@@ -1,12 +1,16 @@
 # Redirect - REST API Code Generator
 
-Redirect reads a SQL or Prisma schema and generates REST API starter code locally
-from framework templates. It does not send schemas or generation requests to an
-AI service.
+Redirect reads database DDL or ORM model source and generates REST API starter
+code locally from framework templates. It does not send schemas or generation
+requests to an AI service.
 
 ## Supported options
 
-- **Schema formats:** `.sql` and `.prisma`
+- **Schema formats:** SQL DDL (`.sql`), Prisma (`.prisma`), Drizzle and TypeORM
+  (`.ts`), Sequelize (`.js` or `.ts`), SQLAlchemy and Django (`.py`), and
+  Entity Framework Core (`.cs`)
+- **Database dialects:** PostgreSQL, MySQL/MariaDB, SQLite, SQL Server, and
+  Oracle
 - **Frameworks:** Flask, FastAPI, and Express.js
 - **HTTP methods:** GET, POST, PUT, PATCH, DELETE
 - **Authentication:** Session, Token (JWT), OAuth user-info endpoint, and API key
@@ -14,10 +18,13 @@ AI service.
   support generated test files
 
 The UI disables output modes that a selected framework does not support. The
-generator parses table/column metadata from the uploaded schema, then renders
-source files and integration notes from maintained Jinja templates. Unsupported
-frameworks, output modes, methods, and authentication modes are rejected rather
-than sent to a fallback generator.
+generator parses common table/column declarations from the uploaded source,
+then renders source files and integration notes from maintained Jinja templates.
+SQL DDL is parsed using SQLGlot; ORM source files are parsed without executing
+the uploaded code. Model parsers cover conventional model/entity declarations;
+verify inferred table names when the ORM normally derives names from project
+configuration. Unsupported frameworks, output modes, methods, and database
+dialects are rejected rather than sent to a fallback generator.
 
 ## Setup
 
@@ -49,18 +56,19 @@ Database migrations run with `flask --app app db upgrade`.
 
 ## Use
 
-1. Upload a `.sql` or `.prisma` schema, or load the sample schema.
-2. Select a table, HTTP method, authentication mode, framework, and output mode.
+1. Upload a supported schema/model file, or load the sample schema.
+2. Select a table, HTTP method, authentication mode, framework, database, and output mode.
 3. Generate, inspect the generated files and notes, then copy or download them.
 
-Generated code is a starting point: configure its database connection and the
-selected authentication provider's environment variables and middleware for
-your application. Generated database examples use PostgreSQL-compatible SQL.
+Generated code is a starting point: configure the database driver and connection
+URL listed in its notes, along with the selected authentication provider's
+environment variables and middleware. Flask and FastAPI output uses SQLAlchemy
+Core; Express.js output uses Knex to adapt queries to the selected dialect.
 
 ## API
 
-`POST /api/upload` accepts a schema file as multipart form data. The active
-project belongs to the current browser session.
+`POST /api/upload` accepts a supported schema/model source file as multipart
+form data. The active project belongs to the current browser session.
 
 `POST /api/generate-code` accepts JSON:
 
@@ -70,13 +78,15 @@ project belongs to the current browser session.
   "method": "GET",
   "auth_mode": "Token",
   "language": "FastAPI",
+  "database_dialect": "postgresql",
   "output_mode": "endpoint"
 }
 ```
 
-`output_mode` may be `endpoint`, `crud`, or `tests` where supported. The response
-includes a `files` array (`name` and `code`) and `notes` for integration.
-Generation is rate-limited to 30 requests per minute.
+`database_dialect` may be `postgresql`, `mysql`, `sqlite`, `sqlserver`, or
+`oracle`. `output_mode` may be `endpoint`, `crud`, or `tests` where supported.
+The response includes a `files` array (`name` and `code`) and `notes` for
+integration. Generation is rate-limited to 30 requests per minute.
 
 Other endpoints:
 
@@ -95,6 +105,6 @@ All state-changing requests require the CSRF token provided by the page in the
 pytest
 ```
 
-The tests cover schema parsing, generated framework/auth/method combinations,
-generated Flask/FastAPI tests, uploads, generation errors, ownership checks, and
-rate limiting.
+The tests cover SQL and ORM schema parsing, all supported database dialects,
+generated framework/auth/method combinations, generated Flask/FastAPI tests,
+uploads, generation errors, ownership checks, and rate limiting.

@@ -1,10 +1,8 @@
 {% import "fastapi/auth.j2" as auth %}
 {% set t = table.slug %}
 {% set cls = table.class_name %}
-{% set cols = table.names | join(", ") %}
 {% set pk = table.pk %}
 {% set fastapi_names = ["APIRouter", "Depends", "HTTPException"] + (["Query"] if "GET" in methods else []) + (["Request"] if auth_key == "session" else []) %}
-{% macro assignments() %}{% for c in table.updatable %}{{ c.name }} = :{{ c.name }}{% if not loop.last %}, {% endif %}{% endfor %}{% endmacro %}
 {% macro annotation(c, optional) %}{% if optional %}Optional[{{ c | pytype }}] = None{% else %}{{ c | pytype }}{% endif %}{% endmacro %}
 {% if auth_key == "apikey" %}
 import hmac
@@ -28,7 +26,7 @@ from fastapi.security import APIKeyHeader
 {% if has_body %}
 from pydantic import BaseModel
 {% endif %}
-from sqlalchemy import create_engine, text
+from sqlalchemy import MetaData, Table, create_engine, delete, insert, select, update
 {% if writes %}
 from sqlalchemy.exc import IntegrityError
 {% endif %}
@@ -36,6 +34,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 engine = create_engine(os.environ["DATABASE_URL"])
 SessionLocal = sessionmaker(bind=engine)
+metadata = MetaData()
 
 
 def get_db():
@@ -44,6 +43,10 @@ def get_db():
         yield db
     finally:
         db.close()
+
+
+def get_table(db):
+    return Table("{{ table.name }}", metadata, autoload_with=db)
 
 
 def ok(data=None, message="OK"):
@@ -87,18 +90,18 @@ def list_{{ t }}(
     offset: int = Query(0, ge=0),
     db: Session = Depends(get_db),
 ):
+    model = get_table(db.connection())
     rows = db.execute(
-        text("SELECT {{ cols }} FROM {{ table.name }} ORDER BY {{ pk.name }} LIMIT :limit OFFSET :offset"),
-        {"limit": limit, "offset": offset},
+        select(model).order_by(model.c["{{ pk.name }}"]).limit(limit).offset(offset)
     ).mappings().all()
     return ok([dict(row) for row in rows])
 
 
 @router.get("/{item_id}")
 def get_{{ t }}_by_id(item_id: {{ pk | pytype }}, db: Session = Depends(get_db)):
+    model = get_table(db.connection())
     row = db.execute(
-        text("SELECT {{ cols }} FROM {{ table.name }} WHERE {{ pk.name }} = :_pk"),
-        {"_pk": item_id},
+        select(model).where(model.c["{{ pk.name }}"] == item_id)
     ).mappings().first()
     if row is None:
         raise HTTPException(status_code=404, detail="Not found")
@@ -112,12 +115,14 @@ def create_{{ t }}(payload: {{ cls }}Create, db: Session = Depends(get_db)):
     values = payload.model_dump(exclude_unset=True)
     if not values:
         raise HTTPException(status_code=400, detail="No fields provided")
-    columns = ", ".join(values)
-    placeholders = ", ".join(":" + name for name in values)
+    model = get_table(db.connection())
     try:
+        result = db.execute(insert(model).values(**values))
+        item_id = values.get("{{ pk.name }}")
+        if item_id is None:
+            item_id = result.inserted_primary_key[0]
         row = db.execute(
-            text(f"INSERT INTO {{ table.name }} ({columns}) VALUES ({placeholders}) RETURNING {{ cols }}"),
-            values,
+            select(model).where(model.c["{{ pk.name }}"] == item_id)
         ).mappings().first()
         db.commit()
     except IntegrityError:
@@ -131,15 +136,19 @@ def create_{{ t }}(payload: {{ cls }}Create, db: Session = Depends(get_db)):
 @router.put("/{item_id}")
 def replace_{{ t }}(item_id: {{ pk | pytype }}, payload: {{ cls }}Replace, db: Session = Depends(get_db)):
     values = payload.model_dump()
-    values["_pk"] = item_id
+    if not values:
+        raise HTTPException(status_code=400, detail="No updatable fields")
+    model = get_table(db.connection())
     try:
-        row = db.execute(
-            text("UPDATE {{ table.name }} SET {{ assignments() }} WHERE {{ pk.name }} = :_pk RETURNING {{ cols }}"),
-            values,
-        ).mappings().first()
-        if row is None:
+        result = db.execute(
+            update(model).where(model.c["{{ pk.name }}"] == item_id).values(**values)
+        )
+        if result.rowcount == 0:
             db.rollback()
             raise HTTPException(status_code=404, detail="Not found")
+        row = db.execute(
+            select(model).where(model.c["{{ pk.name }}"] == item_id)
+        ).mappings().first()
         db.commit()
     except IntegrityError:
         db.rollback()
@@ -154,16 +163,17 @@ def update_{{ t }}(item_id: {{ pk | pytype }}, payload: {{ cls }}Patch, db: Sess
     values = payload.model_dump(exclude_unset=True)
     if not values:
         raise HTTPException(status_code=400, detail="No updatable fields provided")
-    assignments = ", ".join(f"{name} = :{name}" for name in values)
-    values["_pk"] = item_id
+    model = get_table(db.connection())
     try:
-        row = db.execute(
-            text(f"UPDATE {{ table.name }} SET {assignments} WHERE {{ pk.name }} = :_pk RETURNING {{ cols }}"),
-            values,
-        ).mappings().first()
-        if row is None:
+        result = db.execute(
+            update(model).where(model.c["{{ pk.name }}"] == item_id).values(**values)
+        )
+        if result.rowcount == 0:
             db.rollback()
             raise HTTPException(status_code=404, detail="Not found")
+        row = db.execute(
+            select(model).where(model.c["{{ pk.name }}"] == item_id)
+        ).mappings().first()
         db.commit()
     except IntegrityError:
         db.rollback()
@@ -175,13 +185,15 @@ def update_{{ t }}(item_id: {{ pk | pytype }}, payload: {{ cls }}Patch, db: Sess
 
 @router.delete("/{item_id}")
 def delete_{{ t }}(item_id: {{ pk | pytype }}, db: Session = Depends(get_db)):
+    model = get_table(db.connection())
     try:
-        result = db.execute(text("DELETE FROM {{ table.name }} WHERE {{ pk.name }} = :_pk"), {"_pk": item_id})
+        result = db.execute(delete(model).where(model.c["{{ pk.name }}"] == item_id))
+        if result.rowcount == 0:
+            db.rollback()
+            raise HTTPException(status_code=404, detail="Not found")
         db.commit()
     except IntegrityError:
         db.rollback()
         raise HTTPException(status_code=409, detail="Record is referenced by other records")
-    if result.rowcount == 0:
-        raise HTTPException(status_code=404, detail="Not found")
     return ok(None, "Deleted")
 {% endif %}

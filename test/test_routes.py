@@ -50,6 +50,32 @@ def test_upload_rejects_schema_without_tables(client):
     assert response.get_json()["error"] == "No tables found in schema"
 
 
+@pytest.mark.parametrize(
+    ("filename", "content"),
+    [
+        (
+            "schema.ts",
+            b'export const users = pgTable("users", { id: serial("id").primaryKey() });',
+        ),
+        (
+            "schema.js",
+            b'const User = sequelize.define("users", { id: { type: DataTypes.INTEGER, primaryKey: true } });',
+        ),
+        (
+            "schema.py",
+            b'class User(Base):\n    __tablename__ = "users"\n    id = Column(Integer, primary_key=True)',
+        ),
+        (
+            "schema.cs",
+            b'[Table("users")]\npublic class User {\n    [Key]\n    public int Id { get; set; }\n}',
+        ),
+    ],
+)
+def test_upload_accepts_orm_schema_sources(client, filename, content):
+    response = upload(client, filename, content)
+    assert response.status_code == 201
+
+
 def test_generation_requires_the_session_project(client):
     response = client.post(
         "/api/generate-code",
@@ -78,6 +104,38 @@ def test_generate_returns_files_and_notes(client):
     assert response.status_code == 200
     assert body["files"][0]["name"] == "users_routes.py"
     assert body["notes"]
+
+
+@pytest.mark.parametrize("database_dialect", ["postgresql", "mysql", "sqlite", "sqlserver", "oracle"])
+def test_generate_accepts_database_dialects(client, database_dialect):
+    assert upload(client).status_code == 201
+    response = client.post(
+        "/api/generate-code",
+        json={
+            "table_name": "users",
+            "method": "GET",
+            "auth_mode": "Token",
+            "language": "FastAPI",
+            "database_dialect": database_dialect,
+        },
+    )
+    assert response.status_code == 200
+    assert response.get_json()["success"] is True
+
+
+def test_generate_rejects_unknown_database_dialect(client):
+    assert upload(client).status_code == 201
+    response = client.post(
+        "/api/generate-code",
+        json={
+            "table_name": "users",
+            "method": "GET",
+            "auth_mode": "Token",
+            "language": "FastAPI",
+            "database_dialect": "unknown",
+        },
+    )
+    assert response.status_code == 400
 
 
 def test_generate_rejects_unsupported_mode_and_framework(client):
