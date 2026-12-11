@@ -1,8 +1,0 @@
-Install: npm install express pg{% if auth_key == "token" %} jsonwebtoken{% elif auth_key == "session" %} express-session{% endif %}
-Register: app.use("/{{ table.slug }}", require("./{{ module }}"))
-Environment: DATABASE_URL{% if auth_key == "token" %}, JWT_SECRET{% elif auth_key == "oauth" %}, OAUTH_USERINFO_URL (Node 18+){% elif auth_key == "apikey" %}, API_KEYS (comma separated){% endif %}
-
-{% if auth_key == "session" %}
-Configure express-session and set req.session.userId at login
-{% endif %}
-Queries target PostgreSQL through pg

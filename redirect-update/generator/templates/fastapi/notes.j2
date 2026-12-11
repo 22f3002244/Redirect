@@ -1,8 +1,0 @@
-Install: pip install fastapi uvicorn "pydantic>=2" sqlalchemy{% if auth_key == "token" %} pyjwt{% elif auth_key == "oauth" %} requests{% elif auth_key == "session" %} itsdangerous{% endif %} and a database driver
-Register: app.include_router(router)
-Environment: DATABASE_URL{% if auth_key == "token" %}, JWT_SECRET{% elif auth_key == "oauth" %}, OAUTH_USERINFO_URL{% elif auth_key == "apikey" %}, API_KEYS (comma separated){% endif %}
-
-{% if auth_key == "session" %}
-Add app.add_middleware(SessionMiddleware, secret_key=...) and store user_id in request.session at login
-{% endif %}
-Writes use RETURNING: PostgreSQL, SQLite 3.35+ and MariaDB 10.5+ are supported
