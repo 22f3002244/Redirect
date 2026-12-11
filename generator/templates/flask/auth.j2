@@ -1,0 +1,62 @@
+{% macro guard(key) %}
+{% if key == "session" %}
+def require_auth(view):
+    @wraps(view)
+    def wrapper(*args, **kwargs):
+        if "user_id" not in session:
+            return fail("Authentication required", 401)
+        return view(*args, **kwargs)
+
+    return wrapper
+{% elif key == "token" %}
+JWT_SECRET = os.environ["JWT_SECRET"]
+
+
+def require_auth(view):
+    @wraps(view)
+    def wrapper(*args, **kwargs):
+        header = request.headers.get("Authorization", "")
+        if not header.startswith("Bearer "):
+            return fail("Missing bearer token", 401)
+        try:
+            g.claims = jwt.decode(header[7:], JWT_SECRET, algorithms=["HS256"])
+        except jwt.InvalidTokenError:
+            return fail("Invalid or expired token", 401)
+        return view(*args, **kwargs)
+
+    return wrapper
+{% elif key == "oauth" %}
+OAUTH_USERINFO_URL = os.environ["OAUTH_USERINFO_URL"]
+
+
+def require_auth(view):
+    @wraps(view)
+    def wrapper(*args, **kwargs):
+        header = request.headers.get("Authorization", "")
+        if not header.startswith("Bearer "):
+            return fail("Missing bearer token", 401)
+        try:
+            response = requests.get(OAUTH_USERINFO_URL, headers={"Authorization": header}, timeout=5)
+        except requests.RequestException:
+            return fail("Authentication service unavailable", 503)
+        if response.status_code != 200:
+            return fail("Invalid access token", 401)
+        g.user = response.json()
+        return view(*args, **kwargs)
+
+    return wrapper
+{% elif key == "apikey" %}
+API_KEYS = [key for key in os.environ.get("API_KEYS", "").split(",") if key]
+
+
+def require_auth(view):
+    @wraps(view)
+    def wrapper(*args, **kwargs):
+        provided = request.headers.get("X-API-Key", "").encode()
+        if not any(hmac.compare_digest(provided, key.encode()) for key in API_KEYS):
+            return fail("Invalid API key", 401)
+        return view(*args, **kwargs)
+
+    return wrapper
+{% endif %}
+{% endmacro %}

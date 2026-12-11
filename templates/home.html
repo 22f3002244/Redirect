@@ -214,7 +214,7 @@
                         <i class="bi bi-globe fs-4 text-muted"></i>
                         <h5 class="mt-3">Multi-Language Support</h5>
                         <p class="muted">
-                            Generate code in Python, Node.js, or Java based on your stack.
+                            Generate code for Flask, FastAPI, or Express.js based on your stack.
                         </p>
                     </div>
                 </div>
@@ -231,13 +231,13 @@
             <div class="modal-content p-1">
                 <div class="modal-body">
                     <label class="upload-box text-center w-100">
-                        <input type="file" id="fileInput" hidden accept=".sql,.prisma,.js,.ts,.py,.java,.json" />
+                        <input type="file" id="fileInput" hidden accept=".sql,.prisma" />
 
                         <div class="plus-icon">+</div>
                         <div class="upload-title">Upload file</div>
 
                         <small class="text-muted d-block mt-1">
-                            Supported: .sql, .prisma, .js, .ts, .py, .java, .json
+                            Supported: .sql, .prisma
                         </small>
 
                         <div class="file-name" id="fileName"></div>
@@ -255,9 +255,7 @@
         const uploadModal = document.getElementById('uploadModal');
 
         const MAX_SIZE_MB = 5;
-        const allowedExtensions = [
-            'sql', 'prisma', 'js', 'ts', 'py', 'java', 'json'
-        ];
+        const allowedExtensions = ['sql', 'prisma'];
 
         fileInput.addEventListener('change', async () => {
             errorText.style.display = 'none';

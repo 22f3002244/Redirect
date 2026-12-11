@@ -211,12 +211,6 @@
                 </button>
             </div>
 
-            {% if extraction_error %}
-            <div class="alert alert-warning" role="alert">
-                {{ extraction_error }} You can retry by refreshing this page.
-            </div>
-            {% endif %}
-
             {% if schema_preview %}
             <details class="schema-preview">
                 <summary class="label">View uploaded schema preview</summary>
@@ -260,56 +254,9 @@
                     <label class="label">Framework</label>
                     <select class="select" id="language">
                         <option value="" disabled selected>Select Framework</option>
-                        <option value="Flask">Flask</option>
-                        <option value="Django">Django</option>
-                        <option value="FastAPI">FastAPI</option>
-                        <option value="Django REST Framework (DRF)">Django REST Framework (DRF)</option>
-                        <option value="Falcon">Falcon</option>
-                        <option value="Pyramid">Pyramid</option>
-                        <option value="Tornado">Tornado</option>
-                        <option value="Starlette">Starlette</option>
-                        <option value="Sanic">Sanic</option>
-                        <option value="bootle">bootle</option>
-                        <option value="Quart">Quart</option>
-                        <option value="Express.js">Express.js</option>
-                        <option value="NestJS">NestJS</option>
-                        <option value="Fastify">Fastify</option>
-                        <option value="Hapi.js">Hapi.js</option>
-                        <option value="Koa">Koa</option>
-                        <option value="Spring Boot / Spring MVC">Spring Boot / Spring MVC</option>
-                        <option value="Micronaut">Micronaut</option>
-                        <option value="Quarkus">Quarkus</option>
-                        <option value="Dropwizard">Dropwizard</option>
-                        <option value="Javalin">Javalin</option>
-                        <option value="Helidon">Helidon</option>
-                        <option value="Play Framework">Play Framework</option>
-                        <option value="ASP.NET Core">ASP.NET Core</option>
-                        <option value="Minimal APIs">Minimal APIs</option>
-                        <option value="Gin">Gin</option>
-                        <option value="Echo">Echo</option>
-                        <option value="Fiber">Fiber</option>
-                        <option value="Chi">Chi</option>
-                        <option value="Gorilla Mux">Gorilla Mux</option>
-                        <option value="Beego">Beego</option>
-                        <option value="Buffalo">Buffalo</option>
-                        <option value="Revel">Revel</option>
-                        <option value="Ruby on Rails">Ruby on Rails</option>
-                        <option value="Sinatra">Sinatra</option>
-                        <option value="Hanami">Hanami</option>
-                        <option value="Grape">Grape</option>
-                        <option value="Laravel">Laravel</option>
-                        <option value="Symfony">Symfony</option>
-                        <option value="Yii">Yii</option>
-                        <option value="CodeIgniter">CodeIgniter</option>
-                        <option value="Slim">Slim</option>
-                        <option value="Laminas">Laminas</option>
-                        <option value="Ktor">Ktor</option>
-                        <option value="Spring Boot (Kotlin)">Spring Boot (Kotlin)</option>
-                        <option value="Axum">Axum</option>
-                        <option value="Rocket">Rocket</option>
-                        <option value="Warp">Warp</option>
-                        <option value="Phoenix">Phoenix</option>
-                        <option value="Vapor">Vapor</option>
+                        {% for name, modes in frameworks %}
+                        <option value="{{ name }}" data-modes="{{ modes | join(',') }}">{{ name }}</option>
+                        {% endfor %}
                     </select>
                 </div>
 
@@ -324,7 +271,7 @@
 
                 <div class="d-flex align-items-end">
                     <button id="generateBtn" class="btn btn-dark w-100">
-                        <i class="bi bi-magic pe-2"></i>Generate
+                        <i class="bi bi-code-slash pe-2"></i>Generate
                     </button>
                 </div>
             </div>
@@ -332,6 +279,7 @@
             <div class="code-box">
                 <div class="code-header">
                     <span id="currentLangLabel">Generated Output</span>
+                    <select class="select d-none w-auto ms-auto me-2" id="fileSelect"></select>
                     <button class="btn btn-outline-secondary btn-sm" id="copyBtn">
                         <i class="bi bi-clipboard pe-1"></i><span id="copyBtnText">Copy Code</span>
                     </button>
@@ -344,6 +292,7 @@
                         class="empty-state">Select your parameters and click Generate to see the code.</pre>
                 </div>
             </div>
+            <ul id="notesBox" class="small text-muted mt-3"></ul>
         </div>
 
         <script>
@@ -353,7 +302,11 @@
             const copyBtnText = document.getElementById('copyBtnText');
             const downloadBtn = document.getElementById('downloadBtn');
             const currentLangLabel = document.getElementById('currentLangLabel');
-            const tableNameSelect = document.getElementById('tableName');
+            const fileSelect = document.getElementById('fileSelect');
+            const notesBox = document.getElementById('notesBox');
+            const languageSelect = document.getElementById('language');
+            const outputSelect = document.getElementById('outputMode');
+            let generatedFiles = [];
             
             // Get project_id from URL
             const urlParams = new URLSearchParams(window.location.search);
@@ -392,8 +345,8 @@
                 const lang = document.getElementById('language').value;
                 const outputMode = document.getElementById('outputMode').value;
 
-                if (!table || !method) {
-                    showNotification("Please select a table and method first!", 'error');
+                if (!table || !method || !lang) {
+                    showNotification("Please select a table, method, and framework first!", 'error');
                     return;
                 }
 
@@ -404,17 +357,21 @@
 
                 // Update UI state
                 generateBtn.disabled = true;
-                generateBtn.innerHTML = `<span class="spinner-border spinner-border-sm me-2"></span>Generating...`;
+                generateBtn.innerHTML = `<span class="spinner-border spinner-border-sm me-2"></span>Generating your code...`;
+                generatedFiles = [];
+                fileSelect.innerHTML = '';
+                fileSelect.classList.add('d-none');
+                notesBox.innerHTML = '';
                 codeContent.innerHTML = `<div style="text-align: center; padding-top: 100px;">
                     <div class="spinner-border text-primary mb-3" role="status">
                         <span class="visually-hidden">Loading...</span>
                     </div>
-                    <div style="color: #5f6368;">AI is generating your code...</div>
+                    <div style="color: #5f6368;">Generating your code...</div>
                 </div>`;
                 codeContent.classList.remove('empty-state');
 
                 try {
-                    // Call backend API to generate code with Gemini
+                    // Generate code from the selected framework templates.
                     const response = await fetch('/api/generate-code', {
                         method: 'POST',
                         headers: {
@@ -449,9 +406,19 @@
                     }
 
                     if (data.success) {
-                        codeContent.textContent = data.code;
+                        generatedFiles = data.files;
+                        fileSelect.innerHTML = '';
+                        data.files.forEach((file, index) => fileSelect.add(new Option(file.name, index)));
+                        fileSelect.classList.toggle('d-none', data.files.length < 2);
+                        codeContent.textContent = data.files[0].code;
                         currentLangLabel.textContent = getLangLabel(lang);
-                        showNotification(data.cached ? 'Loaded cached code.' : 'Code generated successfully!', 'success');
+                        notesBox.innerHTML = '';
+                        data.notes.forEach((note) => {
+                            const li = document.createElement('li');
+                            li.textContent = note;
+                            notesBox.appendChild(li);
+                        });
+                        showNotification('Code generated successfully!', 'success');
                     } else {
                         codeContent.textContent = `Generation failed: ${data.error}`;
                         showNotification(data.error || 'Failed to generate code', 'error');
@@ -462,7 +429,7 @@
                     showNotification('Failed to generate code. Please try again.', 'error');
                 } finally {
                     generateBtn.disabled = false;
-                    generateBtn.innerHTML = `<i class="bi bi-magic pe-2"></i>Generate`;
+                    generateBtn.innerHTML = `<i class="bi bi-code-slash pe-2"></i>Generate`;
                 }
             }
 
@@ -490,19 +457,28 @@
 
             generateBtn.addEventListener('click', generate);
             copyBtn.addEventListener('click', copyCode);
+            languageSelect.addEventListener('change', () => {
+                const modes = (languageSelect.selectedOptions[0].dataset.modes || '').split(',');
+                Array.from(outputSelect.options).forEach((option) => {
+                    option.disabled = !modes.includes(option.value);
+                });
+                if (outputSelect.selectedOptions[0].disabled) outputSelect.value = 'endpoint';
+            });
+            fileSelect.addEventListener('change', () => {
+                codeContent.textContent = generatedFiles[Number(fileSelect.value)].code;
+            });
             downloadBtn.addEventListener('click', () => {
-                const code = codeContent.textContent;
-                if (!code || code.includes("Select your parameters") || code.startsWith("Generation failed:")) {
+                if (!generatedFiles.length) {
                     showNotification('Generate code before downloading.', 'error');
                     return;
                 }
-                const extension = getFileExtension(document.getElementById('language').value);
-                const blob = new Blob([code], { type: 'text/plain' });
-                const link = document.createElement('a');
-                link.href = URL.createObjectURL(blob);
-                link.download = `generated-${tableNameSelect.value || 'endpoint'}.${extension}`;
-                link.click();
-                URL.revokeObjectURL(link.href);
+                generatedFiles.forEach((file) => {
+                    const link = document.createElement('a');
+                    link.href = URL.createObjectURL(new Blob([file.code], { type: 'text/plain' }));
+                    link.download = file.name;
+                    link.click();
+                    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+                });
             });
 
             const closeProjectBtn = document.getElementById('closeProjectBtn');
@@ -528,14 +504,6 @@
                 });
             }
 
-            function getFileExtension(framework) {
-                if (['Flask', 'Django', 'FastAPI', 'Falcon', 'Pyramid', 'Tornado', 'Starlette', 'Sanic', 'Quart'].includes(framework)) return 'py';
-                if (['Express.js', 'NestJS', 'Fastify', 'Hapi.js', 'Koa'].includes(framework)) return 'js';
-                if (['Gin', 'Echo', 'Fiber', 'Chi', 'Gorilla Mux', 'Beego', 'Buffalo', 'Revel'].includes(framework)) return 'go';
-                if (['Ruby on Rails', 'Sinatra', 'Hanami', 'Grape'].includes(framework)) return 'rb';
-                if (['Laravel', 'Symfony', 'Yii', 'CodeIgniter', 'Slim', 'Laminas'].includes(framework)) return 'php';
-                return 'txt';
-            }
         </script>
     </div>
 

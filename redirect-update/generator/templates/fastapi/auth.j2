@@ -1,0 +1,47 @@
+{% macro guard(key) %}
+{% if key == "session" %}
+def require_auth(request: Request):
+    if "user_id" not in request.session:
+        raise HTTPException(status_code=401, detail="Authentication required")
+{% elif key == "token" %}
+JWT_SECRET = os.environ["JWT_SECRET"]
+bearer = HTTPBearer(auto_error=False)
+
+
+def require_auth(credentials: HTTPAuthorizationCredentials = Depends(bearer)):
+    if credentials is None:
+        raise HTTPException(status_code=401, detail="Missing bearer token")
+    try:
+        return jwt.decode(credentials.credentials, JWT_SECRET, algorithms=["HS256"])
+    except jwt.InvalidTokenError:
+        raise HTTPException(status_code=401, detail="Invalid or expired token")
+{% elif key == "oauth" %}
+OAUTH_USERINFO_URL = os.environ["OAUTH_USERINFO_URL"]
+bearer = HTTPBearer(auto_error=False)
+
+
+def require_auth(credentials: HTTPAuthorizationCredentials = Depends(bearer)):
+    if credentials is None:
+        raise HTTPException(status_code=401, detail="Missing bearer token")
+    try:
+        response = requests.get(
+            OAUTH_USERINFO_URL,
+            headers={"Authorization": "Bearer " + credentials.credentials},
+            timeout=5,
+        )
+    except requests.RequestException:
+        raise HTTPException(status_code=503, detail="Authentication service unavailable")
+    if response.status_code != 200:
+        raise HTTPException(status_code=401, detail="Invalid access token")
+    return response.json()
+{% elif key == "apikey" %}
+API_KEYS = [key for key in os.environ.get("API_KEYS", "").split(",") if key]
+api_key_header = APIKeyHeader(name="X-API-Key", auto_error=False)
+
+
+def require_auth(api_key: str = Depends(api_key_header)):
+    provided = (api_key or "").encode()
+    if not any(hmac.compare_digest(provided, key.encode()) for key in API_KEYS):
+        raise HTTPException(status_code=401, detail="Invalid API key")
+{% endif %}
+{% endmacro %}

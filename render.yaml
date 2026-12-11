@@ -5,7 +5,6 @@ services:
     region: oregon
     plan: free
     buildCommand: pip install --upgrade pip && pip install -r requirements.txt && flask --app app db upgrade
-    # Keep memory usage predictable on Render's free tier.
     startCommand: flask --app app db upgrade && gunicorn "app:create_app()" --bind 0.0.0.0:$PORT --workers 1 --threads 2 --timeout 120 --worker-class gthread --worker-tmp-dir /dev/shm
     envVars:
       - key: FLASK_ENV
@@ -14,5 +13,3 @@ services:
         value: 3.11
       - key: WEB_CONCURRENCY
         value: 1
-      - key: GEMINI_MODEL
-        value: gemini-2.5-flash
