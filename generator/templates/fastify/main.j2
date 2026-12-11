@@ -1,0 +1,284 @@
+import type {
+  FastifyPluginAsync,
+  FastifyReply,
+  FastifyRequest
+} from "fastify";
+import knexFactory from "knex";
+import type { Knex } from "knex";
+{% if auth_key == "token" %}
+import * as jwt from "jsonwebtoken";
+{% elif auth_key == "apikey" %}
+import { timingSafeEqual } from "node:crypto";
+{% endif %}
+
+type ApiResult = {
+  data: unknown;
+  message?: string;
+  status?: number;
+};
+
+class ApiError extends Error {
+  constructor(public readonly status: number, message: string) {
+    super(message);
+  }
+}
+
+function databaseConnection(): Knex.Config["connection"] {
+  const databaseUrl = process.env.DATABASE_URL;
+  if (!databaseUrl) {
+    throw new Error("DATABASE_URL is required");
+  }
+{% if database_key == "sqlite" %}
+  return databaseUrl.replace(/^sqlite:\/\/\/?/, "");
+{% elif database_key == "sqlserver" %}
+  const url = new URL(databaseUrl);
+  return {
+    server: url.hostname,
+    port: Number(url.port || 1433),
+    user: decodeURIComponent(url.username),
+    password: decodeURIComponent(url.password),
+    database: decodeURIComponent(url.pathname.replace(/^\//, "")),
+    options: {
+      encrypt: url.searchParams.get("encrypt") !== "false",
+      trustServerCertificate: url.searchParams.get("trustServerCertificate") === "true"
+    }
+  };
+{% elif database_key == "oracle" %}
+  const url = new URL(databaseUrl);
+  return {
+    user: decodeURIComponent(url.username),
+    password: decodeURIComponent(url.password),
+    connectString: `${url.hostname}:${url.port || 1521}/${url.searchParams.get("service_name") || url.pathname.replace(/^\//, "")}`
+  };
+{% else %}
+  return databaseUrl;
+{% endif %}
+}
+
+function isConstraintError(error: unknown): boolean {
+  if (!(error instanceof Error)) {
+    return false;
+  }
+  const databaseError = error as Error & { code?: string; number?: number };
+  return (
+    (databaseError.code !== undefined && String(databaseError.code).startsWith("23")) ||
+    ["ER_DUP_ENTRY", "ORA-00001"].includes(databaseError.code || "") ||
+    [2601, 2627].includes(databaseError.number || 0)
+  );
+}
+
+{% if "POST" in methods %}
+const CREATE_FIELDS = {{ table.writable_names | jsonlist }};
+const REQUIRED_FIELDS = {{ table.required_names | jsonlist }};
+{% endif %}
+{% if "PUT" in methods or "PATCH" in methods %}
+const UPDATE_FIELDS = {{ table.updatable_names | jsonlist }};
+{% endif %}
+{% if "PUT" in methods %}
+const UPDATE_REQUIRED = {{ table.update_required_names | jsonlist }};
+{% endif %}
+
+const plugin: FastifyPluginAsync = async (fastify) => {
+  const db = knexFactory({
+    client: "{{ database.knex_client }}",
+    connection: databaseConnection(){% if database_key == "sqlite" %},
+    useNullAsDefault: true{% endif %}
+  });
+
+  fastify.addHook("onClose", async () => {
+    await db.destroy();
+  });
+
+  const respond = async (
+    reply: FastifyReply,
+    operation: () => Promise<ApiResult>
+  ): Promise<FastifyReply> => {
+    try {
+      const result = await operation();
+      return reply.code(result.status || 200).send({
+        success: true,
+        message: result.message || "OK",
+        data: result.data
+      });
+    } catch (error) {
+      const status = error instanceof ApiError
+        ? error.status
+        : isConstraintError(error) ? 409 : 500;
+      const message = error instanceof ApiError
+        ? error.message
+        : isConstraintError(error)
+          ? "Record violates a database constraint"
+          : "Internal server error";
+      return reply.code(status).send({ success: false, message, data: null });
+    }
+  };
+
+  const requireAuth = async (request: FastifyRequest, reply: FastifyReply) => {
+{% if auth_key == "session" %}
+    if (!(request as FastifyRequest & { session?: { userId?: string } }).session?.userId) {
+      return reply.code(401).send({ success: false, message: "Authentication required", data: null });
+    }
+{% elif auth_key == "token" %}
+    const headerValue = request.headers.authorization;
+    const header = typeof headerValue === "string" ? headerValue : "";
+    if (!header.startsWith("Bearer ")) {
+      return reply.code(401).send({ success: false, message: "Missing bearer token", data: null });
+    }
+    try {
+      (request as FastifyRequest & { claims?: unknown }).claims = jwt.verify(
+        header.slice(7),
+        process.env.JWT_SECRET || "",
+        { algorithms: ["HS256"] }
+      );
+    } catch {
+      return reply.code(401).send({ success: false, message: "Invalid or expired token", data: null });
+    }
+{% elif auth_key == "oauth" %}
+    const headerValue = request.headers.authorization;
+    const header = typeof headerValue === "string" ? headerValue : "";
+    if (!header.startsWith("Bearer ")) {
+      return reply.code(401).send({ success: false, message: "Missing bearer token", data: null });
+    }
+    try {
+      const response = await fetch(process.env.OAUTH_USERINFO_URL || "", {
+        headers: { Authorization: header }
+      });
+      if (!response.ok) {
+        return reply.code(401).send({ success: false, message: "Invalid access token", data: null });
+      }
+      (request as FastifyRequest & { user?: unknown }).user = await response.json();
+    } catch {
+      return reply.code(503).send({
+        success: false,
+        message: "Authentication service unavailable",
+        data: null
+      });
+    }
+{% elif auth_key == "apikey" %}
+    const keyHeader = request.headers["x-api-key"];
+    const key = typeof keyHeader === "string" ? keyHeader : "";
+    const apiKeys = (process.env.API_KEYS || "").split(",").filter(Boolean);
+    const supplied = Buffer.from(key);
+    const valid = apiKeys.some((candidate) => {
+      const expected = Buffer.from(candidate);
+      return supplied.length === expected.length && timingSafeEqual(supplied, expected);
+    });
+    if (!valid) {
+      return reply.code(401).send({ success: false, message: "Invalid API key", data: null });
+    }
+{% endif %}
+  };
+
+  fastify.addHook("preHandler", requireAuth);
+{% if "GET" in methods %}
+
+  fastify.get("/", async (request, reply) => respond(reply, async () => {
+    const query = request.query as { limit?: string; offset?: string };
+    const limit = Math.min(Math.max(Number.parseInt(query.limit || "50", 10) || 50, 1), 200);
+    const offset = Math.max(Number.parseInt(query.offset || "0", 10) || 0, 0);
+    const rows = await db("{{ table.name }}")
+      .select({{ table.names | jsonlist }})
+      .orderBy("{{ table.pk.name }}")
+      .limit(limit)
+      .offset(offset);
+    return { data: rows };
+  }));
+
+  fastify.get("/:id", async (request, reply) => respond(reply, async () => {
+    const { id } = request.params as { id: string };
+    const row = await db("{{ table.name }}")
+      .select({{ table.names | jsonlist }})
+      .where("{{ table.pk.name }}", id)
+      .first();
+    if (!row) {
+      throw new ApiError(404, "Not found");
+    }
+    return { data: row };
+  }));
+{% endif %}
+{% if "POST" in methods %}
+
+  fastify.post("/", async (request, reply) => respond(reply, async () => {
+    const payload = (request.body || {}) as Record<string, unknown>;
+    const missing = REQUIRED_FIELDS.filter((name) => payload[name] === undefined || payload[name] === null);
+    if (missing.length > 0) {
+      throw new ApiError(400, `Missing fields: ${missing.join(", ")}`);
+    }
+    const fields = CREATE_FIELDS.filter((name) => payload[name] !== undefined);
+    if (fields.length === 0) {
+      throw new ApiError(400, "No fields provided");
+    }
+    const values = Object.fromEntries(fields.map((name) => [name, payload[name]]));
+{% if database_key == "mysql" %}
+    const inserted = await db("{{ table.name }}").insert(values);
+{% else %}
+    const inserted = await db("{{ table.name }}").insert(values).returning("{{ table.pk.name }}");
+{% endif %}
+    const first = Array.isArray(inserted) ? inserted[0] : inserted;
+    const returnedId = first && typeof first === "object"
+      ? first["{{ table.pk.name }}"] ?? first["{{ table.pk.name | upper }}"]
+      : first;
+    const rawId = values["{{ table.pk.name }}"] ?? returnedId;
+    if (typeof rawId !== "string" && typeof rawId !== "number") {
+      throw new Error("The database did not return the inserted primary key");
+    }
+    const row = await db("{{ table.name }}").where("{{ table.pk.name }}", rawId).first();
+    return { data: row, message: "Created", status: 201 };
+  }));
+{% endif %}
+{% if "PUT" in methods %}
+
+  fastify.put("/:id", async (request, reply) => respond(reply, async () => {
+    const { id } = request.params as { id: string };
+    const payload = (request.body || {}) as Record<string, unknown>;
+    const missing = UPDATE_REQUIRED.filter((name) => payload[name] === undefined || payload[name] === null);
+    if (missing.length > 0) {
+      throw new ApiError(400, `Missing fields: ${missing.join(", ")}`);
+    }
+    if (UPDATE_FIELDS.length === 0) {
+      throw new ApiError(400, "No updatable fields");
+    }
+    const values = Object.fromEntries(UPDATE_FIELDS.map((name) => [name, payload[name]]));
+    await db("{{ table.name }}").where("{{ table.pk.name }}", id).update(values);
+    const row = await db("{{ table.name }}").where("{{ table.pk.name }}", id).first();
+    if (!row) {
+      throw new ApiError(404, "Not found");
+    }
+    return { data: row, message: "Updated" };
+  }));
+{% endif %}
+{% if "PATCH" in methods %}
+
+  fastify.patch("/:id", async (request, reply) => respond(reply, async () => {
+    const { id } = request.params as { id: string };
+    const payload = (request.body || {}) as Record<string, unknown>;
+    const values = Object.fromEntries(
+      UPDATE_FIELDS.filter((name) => payload[name] !== undefined)
+        .map((name) => [name, payload[name]])
+    );
+    if (Object.keys(values).length === 0) {
+      throw new ApiError(400, "No updatable fields provided");
+    }
+    await db("{{ table.name }}").where("{{ table.pk.name }}", id).update(values);
+    const row = await db("{{ table.name }}").where("{{ table.pk.name }}", id).first();
+    if (!row) {
+      throw new ApiError(404, "Not found");
+    }
+    return { data: row, message: "Updated" };
+  }));
+{% endif %}
+{% if "DELETE" in methods %}
+
+  fastify.delete("/:id", async (request, reply) => respond(reply, async () => {
+    const { id } = request.params as { id: string };
+    const row = await db("{{ table.name }}").where("{{ table.pk.name }}", id).first();
+    if (!row) {
+      throw new ApiError(404, "Not found");
+    }
+    await db("{{ table.name }}").where("{{ table.pk.name }}", id).del();
+    return { data: null, message: "Deleted" };
+  }));
+{% endif %}
+};
+
+export default plugin;

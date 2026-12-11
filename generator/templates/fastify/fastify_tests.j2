@@ -1,0 +1,19 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import Fastify from "fastify";
+import routes from "./{{ module }}";
+
+test("the {{ table.slug }} route rejects unauthenticated requests", async () => {
+  process.env.DATABASE_URL = "sqlite:///:memory:";
+  const app = Fastify();
+  try {
+    await app.register(routes, { prefix: "/{{ table.slug }}" });
+    const response = await app.inject({
+      method: "{{ test_method }}",
+      url: "/{{ table.slug }}{{ test_url }}"
+    });
+    assert.equal(response.statusCode, 401);
+  } finally {
+    await app.close();
+  }
+});

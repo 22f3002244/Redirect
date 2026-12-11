@@ -246,9 +246,16 @@ def test_outputs_render_for_each_database_dialect(users, framework, database_dia
             DATABASE_DIALECTS[database_dialect]["node_url_example"] in note
             for note in result["notes"]
         )
-    else:
+    elif framework in {"NestJS", "Fastify", "AdonisJS"}:
         assert 'from "knex"' in code
         assert f'client: "{DATABASE_DIALECTS[database_dialect]["knex_client"]}"' in code
+        assert any(
+            DATABASE_DIALECTS[database_dialect]["node_url_example"] in note
+            for note in result["notes"]
+        )
+    else:
+        assert 'require("knex")' in code
+        assert f'const client = "{DATABASE_DIALECTS[database_dialect]["knex_client"]}"' in code
         assert any(
             DATABASE_DIALECTS[database_dialect]["node_url_example"] in note
             for note in result["notes"]
@@ -268,6 +275,72 @@ def test_nestjs_generates_guarded_controller(users, auth):
     assert "@Patch(\":id\")" in code
     assert "@Delete(\":id\")" in code
     assert "DATABASE_URL" in "\n".join(result["notes"])
+
+
+@pytest.mark.parametrize("auth", list(AUTH_KEYS))
+@pytest.mark.parametrize("method", METHODS)
+def test_fastify_generates_guarded_plugin_and_tests(users, auth, method):
+    result = render("Fastify", users, method, auth, "tests", "sqlite")
+    plugin = result["files"][0]["code"]
+    generated_test = result["files"][1]["code"]
+    assert result["files"][0]["name"] == "users.routes.ts"
+    assert result["files"][1]["name"] == "test_users.routes.ts"
+    assert 'from "fastify"' in plugin
+    assert 'fastify.addHook("preHandler", requireAuth)' in plugin
+    assert f'fastify.{method.lower()}(' in plugin
+    assert "await app.inject" in generated_test
+    assert f'method: "{method}"' in generated_test
+    assert any("sqlite:///path/to/database.db" in note for note in result["notes"])
+
+
+@pytest.mark.parametrize("auth", list(AUTH_KEYS))
+@pytest.mark.parametrize("method", METHODS)
+def test_koa_generates_guarded_router_and_tests(users, auth, method):
+    result = render("Koa.js", users, method, auth, "tests", "sqlite")
+    router = result["files"][0]["code"]
+    generated_test = result["files"][1]["code"]
+    assert result["files"][0]["name"] == "users.routes.js"
+    assert result["files"][1]["name"] == "test_users.routes.js"
+    assert 'require("@koa/router")' in router
+    assert "router.use(requireAuth)" in router
+    assert f"router.{method.lower()}(" in router
+    assert "require(\"supertest\")" in generated_test
+    assert f'.{method.lower()}("/users' in generated_test
+    assert any("sqlite:///path/to/database.db" in note for note in result["notes"])
+
+
+@pytest.mark.parametrize("auth", list(AUTH_KEYS))
+@pytest.mark.parametrize("method", METHODS)
+def test_hapi_generates_guarded_plugin_and_tests(users, auth, method):
+    result = render("Hapi.js", users, method, auth, "tests", "sqlite")
+    plugin = result["files"][0]["code"]
+    generated_test = result["files"][1]["code"]
+    assert result["files"][0]["name"] == "users.routes.js"
+    assert result["files"][1]["name"] == "test_users.routes.js"
+    assert 'name: "redirect-users-routes"' in plugin
+    assert 'server.ext("onPreHandler"' in plugin
+    assert "module.exports = plugin" in plugin
+    assert f'method: "{method}"' in plugin
+    assert f'method: "{method}"' in generated_test
+    assert "server.inject" in generated_test
+    assert any("sqlite:///path/to/database.db" in note for note in result["notes"])
+
+
+@pytest.mark.parametrize("auth", list(AUTH_KEYS))
+@pytest.mark.parametrize("method", METHODS)
+def test_adonis_generates_controller_and_tests(users, auth, method):
+    result = render("AdonisJS", users, method, auth, "tests", "sqlite")
+    controller = result["files"][0]["code"]
+    generated_test = result["files"][1]["code"]
+    notes = "\n".join(result["notes"])
+    assert result["files"][0]["name"] == "users_controller.ts"
+    assert result["files"][1]["name"] == "test_users_controller.ts"
+    assert "class UsersController" in controller
+    assert "async function authenticate" in controller
+    assert "closeGeneratedDatabase" in controller
+    assert f'client.{method.lower()}("/users' in generated_test
+    assert "start/routes.ts" in notes
+    assert "DATABASE_URL" in notes
 
 
 def test_unsupported_mode_is_rejected(users):

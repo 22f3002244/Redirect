@@ -1,0 +1,20 @@
+const assert = require("node:assert/strict");
+const { test } = require("node:test");
+const Hapi = require("@hapi/hapi");
+
+process.env.DATABASE_URL = "sqlite:///:memory:";
+const routes = require("./{{ module }}");
+
+test("the {{ table.slug }} route rejects unauthenticated requests", async () => {
+  const server = Hapi.server();
+  await server.register(routes);
+  try {
+    const response = await server.inject({
+      method: "{{ test_method }}",
+      url: "/{{ table.slug }}{{ test_url }}"
+    });
+    assert.equal(response.statusCode, 401);
+  } finally {
+    await server.stop();
+  }
+});

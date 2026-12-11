@@ -1,0 +1,21 @@
+const assert = require("node:assert/strict");
+const test = require("node:test");
+const Koa = require("koa");
+const request = require("supertest");
+
+process.env.DATABASE_URL = "sqlite:///:memory:";
+const routes = require("./{{ module }}");
+
+test("the {{ table.slug }} route rejects unauthenticated requests", async () => {
+  const app = new Koa();
+  app.use(routes.routes());
+  app.use(routes.allowedMethods());
+  try {
+    const response = await request(app.callback())
+      .{{ test_method | lower }}("/{{ table.slug }}{{ test_url }}");
+    assert.equal(response.status, 401);
+    assert.equal(response.body.success, false);
+  } finally {
+    await routes.close();
+  }
+});

@@ -1,0 +1,11 @@
+Install: npm install koa @koa/router koa-bodyparser knex {{ database.node_package }}{% if auth_key == "token" %} jsonwebtoken{% elif auth_key == "session" %} koa-session{% endif %}
+Register: app.use(bodyParser()); app.use({{ module }}.routes()); app.use({{ module }}.allowedMethods())
+Environment: DATABASE_URL{% if auth_key == "token" %}, JWT_SECRET{% elif auth_key == "oauth" %}, OAUTH_USERINFO_URL (Node 18+){% elif auth_key == "apikey" %}, API_KEYS (comma separated){% elif auth_key == "session" %}, SESSION_SECRET{% endif %}
+Database dialect: {{ database.label }} (Knex client: {{ database.knex_client }})
+DATABASE_URL example: {{ database.node_url_example }}
+{% if auth_key == "session" %}
+Configure app.keys and register koa-session before the generated router; set ctx.session.userId after login.
+{% endif %}
+Tests: npm install --save-dev supertest; run with node --test test_{{ module }}.js
+Call await {{ module }}.close() during application shutdown to close the Knex pool.
+The generated router uses the /{{ table.slug }} prefix and Knex for database access.

@@ -1,0 +1,260 @@
+const Router = require("@koa/router");
+const knexFactory = require("knex");
+{% if auth_key == "token" %}
+const jwt = require("jsonwebtoken");
+{% elif auth_key == "apikey" %}
+const crypto = require("node:crypto");
+{% endif %}
+
+const client = "{{ database.knex_client }}";
+const databaseUrl = process.env.DATABASE_URL;
+if (!databaseUrl) {
+  throw new Error("DATABASE_URL is required");
+}
+let connection = databaseUrl;
+{% if database_key == "sqlite" %}
+connection = databaseUrl.replace(/^sqlite:\/\/\/?/, "");
+{% elif database_key == "sqlserver" %}
+const sqlServerUrl = new URL(databaseUrl);
+connection = {
+  server: sqlServerUrl.hostname,
+  port: Number(sqlServerUrl.port || 1433),
+  user: decodeURIComponent(sqlServerUrl.username),
+  password: decodeURIComponent(sqlServerUrl.password),
+  database: decodeURIComponent(sqlServerUrl.pathname.replace(/^\//, "")),
+  options: {
+    encrypt: sqlServerUrl.searchParams.get("encrypt") !== "false",
+    trustServerCertificate: sqlServerUrl.searchParams.get("trustServerCertificate") === "true"
+  }
+};
+{% elif database_key == "oracle" %}
+const oracleUrl = new URL(databaseUrl);
+connection = {
+  user: decodeURIComponent(oracleUrl.username),
+  password: decodeURIComponent(oracleUrl.password),
+  connectString: `${oracleUrl.hostname}:${oracleUrl.port || 1521}/${oracleUrl.searchParams.get("service_name") || oracleUrl.pathname.replace(/^\//, "")}`
+};
+{% endif %}
+const db = knexFactory({
+  client,
+  connection{% if database_key == "sqlite" %},
+  useNullAsDefault: true{% endif %}
+});
+const router = new Router({ prefix: "/{{ table.slug }}" });
+
+{% if "POST" in methods %}
+const CREATE_FIELDS = {{ table.writable_names | jsonlist }};
+const REQUIRED_FIELDS = {{ table.required_names | jsonlist }};
+{% endif %}
+{% if "PUT" in methods or "PATCH" in methods %}
+const UPDATE_FIELDS = {{ table.updatable_names | jsonlist }};
+{% endif %}
+{% if "PUT" in methods %}
+const UPDATE_REQUIRED = {{ table.update_required_names | jsonlist }};
+{% endif %}
+
+const fail = (ctx, message, status) => {
+  ctx.status = status;
+  ctx.body = { success: false, message, data: null };
+};
+
+const isConstraintError = (error) =>
+  (error && error.code && String(error.code).startsWith("23")) ||
+  ["ER_DUP_ENTRY", "ORA-00001"].includes(error && error.code) ||
+  [2601, 2627].includes(error && error.number);
+
+const respond = async (ctx, operation) => {
+  try {
+    const result = await operation();
+    ctx.status = result.status || 200;
+    ctx.body = {
+      success: true,
+      message: result.message || "OK",
+      data: result.data
+    };
+  } catch (error) {
+    if (error instanceof ApiError) {
+      return fail(ctx, error.message, error.status);
+    }
+    if (isConstraintError(error)) {
+      return fail(ctx, "Record violates a database constraint", 409);
+    }
+    return fail(ctx, "Internal server error", 500);
+  }
+};
+
+class ApiError extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+  }
+}
+
+{% if auth_key == "session" %}
+const requireAuth = async (ctx, next) => {
+  if (!ctx.session || !ctx.session.userId) {
+    return fail(ctx, "Authentication required", 401);
+  }
+  await next();
+};
+{% elif auth_key == "token" %}
+const requireAuth = async (ctx, next) => {
+  const header = ctx.get("Authorization");
+  if (!header.startsWith("Bearer ")) {
+    return fail(ctx, "Missing bearer token", 401);
+  }
+  try {
+    ctx.state.claims = jwt.verify(
+      header.slice(7),
+      process.env.JWT_SECRET || "",
+      { algorithms: ["HS256"] }
+    );
+  } catch (error) {
+    return fail(ctx, "Invalid or expired token", 401);
+  }
+  await next();
+};
+{% elif auth_key == "oauth" %}
+const requireAuth = async (ctx, next) => {
+  const header = ctx.get("Authorization");
+  if (!header.startsWith("Bearer ")) {
+    return fail(ctx, "Missing bearer token", 401);
+  }
+  try {
+    const response = await fetch(process.env.OAUTH_USERINFO_URL || "", {
+      headers: { Authorization: header }
+    });
+    if (!response.ok) {
+      return fail(ctx, "Invalid access token", 401);
+    }
+    ctx.state.user = await response.json();
+  } catch (error) {
+    return fail(ctx, "Authentication service unavailable", 503);
+  }
+  await next();
+};
+{% elif auth_key == "apikey" %}
+const apiKeys = (process.env.API_KEYS || "").split(",").filter(Boolean);
+
+const safeEqual = (leftValue, rightValue) => {
+  const left = Buffer.from(leftValue);
+  const right = Buffer.from(rightValue);
+  return left.length === right.length && crypto.timingSafeEqual(left, right);
+};
+
+const requireAuth = async (ctx, next) => {
+  const key = ctx.get("X-API-Key");
+  if (!apiKeys.some((candidate) => safeEqual(key, candidate))) {
+    return fail(ctx, "Invalid API key", 401);
+  }
+  await next();
+};
+{% endif %}
+
+router.use(requireAuth);
+router.close = () => db.destroy();
+{% if "GET" in methods %}
+
+router.get("/", async (ctx) => respond(ctx, async () => {
+  const limit = Math.min(Math.max(parseInt(String(ctx.query.limit || "50"), 10) || 50, 1), 200);
+  const offset = Math.max(parseInt(String(ctx.query.offset || "0"), 10) || 0, 0);
+  const rows = await db("{{ table.name }}")
+    .select({{ table.names | jsonlist }})
+    .orderBy("{{ table.pk.name }}")
+    .limit(limit)
+    .offset(offset);
+  return { data: rows };
+}));
+
+router.get("/:id", async (ctx) => respond(ctx, async () => {
+  const row = await db("{{ table.name }}")
+    .select({{ table.names | jsonlist }})
+    .where("{{ table.pk.name }}", ctx.params.id)
+    .first();
+  if (!row) {
+    throw new ApiError(404, "Not found");
+  }
+  return { data: row };
+}));
+{% endif %}
+{% if "POST" in methods %}
+
+router.post("/", async (ctx) => respond(ctx, async () => {
+  const body = ctx.request.body || {};
+  const missing = REQUIRED_FIELDS.filter((name) => body[name] === undefined || body[name] === null);
+  if (missing.length > 0) {
+    throw new ApiError(400, `Missing fields: ${missing.join(", ")}`);
+  }
+  const fields = CREATE_FIELDS.filter((name) => body[name] !== undefined);
+  if (fields.length === 0) {
+    throw new ApiError(400, "No fields provided");
+  }
+  const values = Object.fromEntries(fields.map((name) => [name, body[name]]));
+{% if database_key == "mysql" %}
+  const inserted = await db("{{ table.name }}").insert(values);
+{% else %}
+  const inserted = await db("{{ table.name }}").insert(values).returning("{{ table.pk.name }}");
+{% endif %}
+  const first = Array.isArray(inserted) ? inserted[0] : inserted;
+  const returnedId = first && typeof first === "object"
+    ? first["{{ table.pk.name }}"] ?? first["{{ table.pk.name | upper }}"]
+    : first;
+  const itemId = values["{{ table.pk.name }}"] ?? returnedId;
+  if (itemId === undefined || itemId === null) {
+    throw new Error("The database did not return the inserted primary key");
+  }
+  const row = await db("{{ table.name }}").where("{{ table.pk.name }}", itemId).first();
+  return { data: row, message: "Created", status: 201 };
+}));
+{% endif %}
+{% if "PUT" in methods %}
+
+router.put("/:id", async (ctx) => respond(ctx, async () => {
+  const body = ctx.request.body || {};
+  const missing = UPDATE_REQUIRED.filter((name) => body[name] === undefined || body[name] === null);
+  if (missing.length > 0) {
+    throw new ApiError(400, `Missing fields: ${missing.join(", ")}`);
+  }
+  if (UPDATE_FIELDS.length === 0) {
+    throw new ApiError(400, "No updatable fields");
+  }
+  const values = Object.fromEntries(UPDATE_FIELDS.map((name) => [name, body[name]]));
+  await db("{{ table.name }}").where("{{ table.pk.name }}", ctx.params.id).update(values);
+  const row = await db("{{ table.name }}").where("{{ table.pk.name }}", ctx.params.id).first();
+  if (!row) {
+    throw new ApiError(404, "Not found");
+  }
+  return { data: row, message: "Updated" };
+}));
+{% endif %}
+{% if "PATCH" in methods %}
+
+router.patch("/:id", async (ctx) => respond(ctx, async () => {
+  const body = ctx.request.body || {};
+  const values = Object.fromEntries(
+    UPDATE_FIELDS.filter((name) => body[name] !== undefined).map((name) => [name, body[name]])
+  );
+  if (Object.keys(values).length === 0) {
+    throw new ApiError(400, "No updatable fields provided");
+  }
+  await db("{{ table.name }}").where("{{ table.pk.name }}", ctx.params.id).update(values);
+  const row = await db("{{ table.name }}").where("{{ table.pk.name }}", ctx.params.id).first();
+  if (!row) {
+    throw new ApiError(404, "Not found");
+  }
+  return { data: row, message: "Updated" };
+}));
+{% endif %}
+{% if "DELETE" in methods %}
+
+router.delete("/:id", async (ctx) => respond(ctx, async () => {
+  const row = await db("{{ table.name }}").where("{{ table.pk.name }}", ctx.params.id).first();
+  if (!row) {
+    throw new ApiError(404, "Not found");
+  }
+  await db("{{ table.name }}").where("{{ table.pk.name }}", ctx.params.id).del();
+  return { data: null, message: "Deleted" };
+}));
+{% endif %}
+
+module.exports = router;

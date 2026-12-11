@@ -1,0 +1,278 @@
+import type { HttpContext } from "@adonisjs/core/http";
+import knexFactory from "knex";
+import type { Knex } from "knex";
+{% if auth_key == "token" %}
+import * as jwt from "jsonwebtoken";
+{% elif auth_key == "apikey" %}
+import { timingSafeEqual } from "node:crypto";
+{% endif %}
+
+type ApiResult = {
+  data: unknown;
+  message?: string;
+  status?: number;
+};
+
+class ApiError extends Error {
+  constructor(public readonly status: number, message: string) {
+    super(message);
+  }
+}
+
+function databaseConnection(): Knex.Config["connection"] {
+  const databaseUrl = process.env.DATABASE_URL;
+  if (!databaseUrl) {
+    throw new Error("DATABASE_URL is required");
+  }
+{% if database_key == "sqlite" %}
+  return databaseUrl.replace(/^sqlite:\/\/\/?/, "");
+{% elif database_key == "sqlserver" %}
+  const url = new URL(databaseUrl);
+  return {
+    server: url.hostname,
+    port: Number(url.port || 1433),
+    user: decodeURIComponent(url.username),
+    password: decodeURIComponent(url.password),
+    database: decodeURIComponent(url.pathname.replace(/^\//, "")),
+    options: {
+      encrypt: url.searchParams.get("encrypt") !== "false",
+      trustServerCertificate: url.searchParams.get("trustServerCertificate") === "true"
+    }
+  };
+{% elif database_key == "oracle" %}
+  const url = new URL(databaseUrl);
+  return {
+    user: decodeURIComponent(url.username),
+    password: decodeURIComponent(url.password),
+    connectString: `${url.hostname}:${url.port || 1521}/${url.searchParams.get("service_name") || url.pathname.replace(/^\//, "")}`
+  };
+{% else %}
+  return databaseUrl;
+{% endif %}
+}
+
+const db: Knex = knexFactory({
+  client: "{{ database.knex_client }}",
+  connection: databaseConnection(){% if database_key == "sqlite" %},
+  useNullAsDefault: true{% endif %}
+});
+
+{% if "POST" in methods %}
+const CREATE_FIELDS = {{ table.writable_names | jsonlist }};
+const REQUIRED_FIELDS = {{ table.required_names | jsonlist }};
+{% endif %}
+{% if "PUT" in methods or "PATCH" in methods %}
+const UPDATE_FIELDS = {{ table.updatable_names | jsonlist }};
+{% endif %}
+{% if "PUT" in methods %}
+const UPDATE_REQUIRED = {{ table.update_required_names | jsonlist }};
+{% endif %}
+
+async function authenticate(ctx: HttpContext): Promise<{ status: number; message: string } | null> {
+{% if auth_key == "session" %}
+  const session = (ctx as HttpContext & { session?: { get(key: string): unknown } }).session;
+  if (!session || !session.get("userId")) {
+    return { status: 401, message: "Authentication required" };
+  }
+{% elif auth_key == "token" %}
+  const header = ctx.request.header("authorization") || "";
+  if (!header.startsWith("Bearer ")) {
+    return { status: 401, message: "Missing bearer token" };
+  }
+  try {
+    jwt.verify(header.slice(7), process.env.JWT_SECRET || "", { algorithms: ["HS256"] });
+  } catch {
+    return { status: 401, message: "Invalid or expired token" };
+  }
+{% elif auth_key == "oauth" %}
+  const header = ctx.request.header("authorization") || "";
+  if (!header.startsWith("Bearer ")) {
+    return { status: 401, message: "Missing bearer token" };
+  }
+  try {
+    const response = await fetch(process.env.OAUTH_USERINFO_URL || "", {
+      headers: { Authorization: header }
+    });
+    if (!response.ok) {
+      return { status: 401, message: "Invalid access token" };
+    }
+    await response.json();
+  } catch {
+    return { status: 503, message: "Authentication service unavailable" };
+  }
+{% elif auth_key == "apikey" %}
+  const key = ctx.request.header("x-api-key") || "";
+  const apiKeys = (process.env.API_KEYS || "").split(",").filter(Boolean);
+  const supplied = Buffer.from(key);
+  const valid = apiKeys.some((candidate) => {
+    const expected = Buffer.from(candidate);
+    return supplied.length === expected.length && timingSafeEqual(supplied, expected);
+  });
+  if (!valid) {
+    return { status: 401, message: "Invalid API key" };
+  }
+{% endif %}
+  return null;
+}
+
+function isConstraintError(error: unknown): boolean {
+  if (!(error instanceof Error)) {
+    return false;
+  }
+  const databaseError = error as Error & { code?: string; number?: number };
+  return (
+    (databaseError.code !== undefined && String(databaseError.code).startsWith("23")) ||
+    ["ER_DUP_ENTRY", "ORA-00001"].includes(databaseError.code || "") ||
+    [2601, 2627].includes(databaseError.number || 0)
+  );
+}
+
+async function respond(
+  ctx: HttpContext,
+  operation: () => Promise<ApiResult>
+): Promise<void> {
+  const authError = await authenticate(ctx);
+  if (authError) {
+    ctx.response.status(authError.status).send({
+      success: false,
+      message: authError.message,
+      data: null
+    });
+    return;
+  }
+  try {
+    const result = await operation();
+    ctx.response.status(result.status || 200).send({
+      success: true,
+      message: result.message || "OK",
+      data: result.data
+    });
+  } catch (error) {
+    const status = error instanceof ApiError
+      ? error.status
+      : isConstraintError(error) ? 409 : 500;
+    const message = error instanceof ApiError
+      ? error.message
+      : isConstraintError(error)
+        ? "Record violates a database constraint"
+        : "Internal server error";
+    ctx.response.status(status).send({ success: false, message, data: null });
+  }
+}
+
+export default class {{ table.class_name }}Controller {
+{% if "GET" in methods %}
+  async index(ctx: HttpContext): Promise<void> {
+    return respond(ctx, async () => {
+      const limit = Math.min(Math.max(Number.parseInt(String(ctx.request.input("limit", "50")), 10) || 50, 1), 200);
+      const offset = Math.max(Number.parseInt(String(ctx.request.input("offset", "0")), 10) || 0, 0);
+      const rows = await db("{{ table.name }}")
+        .select({{ table.names | jsonlist }})
+        .orderBy("{{ table.pk.name }}")
+        .limit(limit)
+        .offset(offset);
+      return { data: rows };
+    });
+  }
+
+  async show(ctx: HttpContext): Promise<void> {
+    return respond(ctx, async () => {
+      const row = await db("{{ table.name }}")
+        .select({{ table.names | jsonlist }})
+        .where("{{ table.pk.name }}", ctx.params.id)
+        .first();
+      if (!row) {
+        throw new ApiError(404, "Not found");
+      }
+      return { data: row };
+    });
+  }
+{% endif %}
+{% if "POST" in methods %}
+  async store(ctx: HttpContext): Promise<void> {
+    return respond(ctx, async () => {
+      const body = ctx.request.body() || {};
+      const missing = REQUIRED_FIELDS.filter((name) => body[name] === undefined || body[name] === null);
+      if (missing.length > 0) {
+        throw new ApiError(400, `Missing fields: ${missing.join(", ")}`);
+      }
+      const fields = CREATE_FIELDS.filter((name) => body[name] !== undefined);
+      if (fields.length === 0) {
+        throw new ApiError(400, "No fields provided");
+      }
+      const values = Object.fromEntries(fields.map((name) => [name, body[name]]));
+{% if database_key == "mysql" %}
+      const inserted = await db("{{ table.name }}").insert(values);
+{% else %}
+      const inserted = await db("{{ table.name }}").insert(values).returning("{{ table.pk.name }}");
+{% endif %}
+      const first = Array.isArray(inserted) ? inserted[0] : inserted;
+      const returnedId = first && typeof first === "object"
+        ? first["{{ table.pk.name }}"] ?? first["{{ table.pk.name | upper }}"]
+        : first;
+      const itemId = values["{{ table.pk.name }}"] ?? returnedId;
+      if (itemId === undefined || itemId === null) {
+        throw new Error("The database did not return the inserted primary key");
+      }
+      const row = await db("{{ table.name }}").where("{{ table.pk.name }}", itemId).first();
+      return { data: row, message: "Created", status: 201 };
+    });
+  }
+{% endif %}
+{% if "PUT" in methods %}
+  async replace(ctx: HttpContext): Promise<void> {
+    return respond(ctx, async () => {
+      const body = ctx.request.body() || {};
+      const missing = UPDATE_REQUIRED.filter((name) => body[name] === undefined || body[name] === null);
+      if (missing.length > 0) {
+        throw new ApiError(400, `Missing fields: ${missing.join(", ")}`);
+      }
+      if (UPDATE_FIELDS.length === 0) {
+        throw new ApiError(400, "No updatable fields");
+      }
+      const values = Object.fromEntries(UPDATE_FIELDS.map((name) => [name, body[name]]));
+      await db("{{ table.name }}").where("{{ table.pk.name }}", ctx.params.id).update(values);
+      const row = await db("{{ table.name }}").where("{{ table.pk.name }}", ctx.params.id).first();
+      if (!row) {
+        throw new ApiError(404, "Not found");
+      }
+      return { data: row, message: "Updated" };
+    });
+  }
+{% endif %}
+{% if "PATCH" in methods %}
+  async update(ctx: HttpContext): Promise<void> {
+    return respond(ctx, async () => {
+      const body = ctx.request.body() || {};
+      const values = Object.fromEntries(
+        UPDATE_FIELDS.filter((name) => body[name] !== undefined).map((name) => [name, body[name]])
+      );
+      if (Object.keys(values).length === 0) {
+        throw new ApiError(400, "No updatable fields provided");
+      }
+      await db("{{ table.name }}").where("{{ table.pk.name }}", ctx.params.id).update(values);
+      const row = await db("{{ table.name }}").where("{{ table.pk.name }}", ctx.params.id).first();
+      if (!row) {
+        throw new ApiError(404, "Not found");
+      }
+      return { data: row, message: "Updated" };
+    });
+  }
+{% endif %}
+{% if "DELETE" in methods %}
+  async destroy(ctx: HttpContext): Promise<void> {
+    return respond(ctx, async () => {
+      const row = await db("{{ table.name }}").where("{{ table.pk.name }}", ctx.params.id).first();
+      if (!row) {
+        throw new ApiError(404, "Not found");
+      }
+      await db("{{ table.name }}").where("{{ table.pk.name }}", ctx.params.id).del();
+      return { data: null, message: "Deleted" };
+    });
+  }
+{% endif %}
+}
+
+export async function closeGeneratedDatabase(): Promise<void> {
+  await db.destroy();
+}

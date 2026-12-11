@@ -34,6 +34,10 @@ FRAMEWORKS = {
     "FastAPI": Framework("fastapi", "py", "{slug}_router", tests="python_tests.j2"),
     "Express.js": Framework("express", "js", "{slug}.routes", modes=("endpoint", "crud")),
     "NestJS": Framework("nestjs", "ts", "{slug}.controller", modes=("endpoint", "crud")),
+    "Fastify": Framework("fastify", "ts", "{slug}.routes", tests="fastify/fastify_tests.j2"),
+    "Koa.js": Framework("koa", "js", "{slug}.routes", tests="koa/koa_tests.j2"),
+    "Hapi.js": Framework("hapi", "js", "{slug}.routes", tests="hapi/hapi_tests.j2"),
+    "AdonisJS": Framework("adonis", "ts", "{slug}_controller", tests="adonis/adonis_tests.j2"),
 }
 
 DATABASE_DIALECTS = {
@@ -186,6 +190,9 @@ def render(framework_name, table, method, auth_name, mode, database_dialect="pos
         "sample": samples(table.writable),
         "changed": samples(table.updatable, True),
         "ddl": sqlite_ddl(table),
+        "test_method": method,
+        "test_url": "/" if method in {"GET", "POST"} else "/1",
+        "adonis_test_url": f"/{table.slug}" if method in {"GET", "POST"} else f"/{table.slug}/1",
     }
     files = [{
         "name": f"{module}.{framework.extension}",

@@ -126,6 +126,97 @@ def test_generate_returns_nestjs_controller(client):
     assert body["database_dialect"] == "sqlite"
 
 
+def test_generate_returns_fastify_plugin_and_tests(client):
+    assert upload(client).status_code == 201
+    response = client.post(
+        "/api/generate-code",
+        json={
+            "table_name": "users",
+            "method": "GET",
+            "auth_mode": "API Keys",
+            "language": "Fastify",
+            "database_dialect": "sqlite",
+            "output_mode": "tests",
+        },
+    )
+    body = response.get_json()
+    assert response.status_code == 200
+    assert [file["name"] for file in body["files"]] == [
+        "users.routes.ts",
+        "test_users.routes.ts",
+    ]
+    assert 'fastify.addHook("preHandler", requireAuth)' in body["files"][0]["code"]
+
+
+def test_generate_returns_koa_router_and_tests(client):
+    assert upload(client).status_code == 201
+    response = client.post(
+        "/api/generate-code",
+        json={
+            "table_name": "users",
+            "method": "POST",
+            "auth_mode": "Session",
+            "language": "Koa.js",
+            "database_dialect": "mysql",
+            "output_mode": "tests",
+        },
+    )
+    body = response.get_json()
+    assert response.status_code == 200
+    assert [file["name"] for file in body["files"]] == [
+        "users.routes.js",
+        "test_users.routes.js",
+    ]
+    assert "router.use(requireAuth)" in body["files"][0]["code"]
+    assert body["database_dialect"] == "mysql"
+
+
+def test_generate_returns_hapi_plugin_and_tests(client):
+    assert upload(client).status_code == 201
+    response = client.post(
+        "/api/generate-code",
+        json={
+            "table_name": "users",
+            "method": "DELETE",
+            "auth_mode": "Token",
+            "language": "Hapi.js",
+            "database_dialect": "oracle",
+            "output_mode": "tests",
+        },
+    )
+    body = response.get_json()
+    assert response.status_code == 200
+    assert [file["name"] for file in body["files"]] == [
+        "users.routes.js",
+        "test_users.routes.js",
+    ]
+    assert 'server.ext("onPreHandler"' in body["files"][0]["code"]
+    assert body["database_dialect"] == "oracle"
+
+
+def test_generate_returns_adonis_controller_and_tests(client):
+    assert upload(client).status_code == 201
+    response = client.post(
+        "/api/generate-code",
+        json={
+            "table_name": "users",
+            "method": "POST",
+            "auth_mode": "Token",
+            "language": "AdonisJS",
+            "database_dialect": "postgresql",
+            "output_mode": "tests",
+        },
+    )
+    body = response.get_json()
+    assert response.status_code == 200
+    assert [file["name"] for file in body["files"]] == [
+        "users_controller.ts",
+        "test_users_controller.ts",
+    ]
+    assert "class UsersController" in body["files"][0]["code"]
+    assert body["database_dialect"] == "postgresql"
+
+
 @pytest.mark.parametrize("database_dialect", ["postgresql", "mysql", "sqlite", "sqlserver", "oracle"])
 def test_generate_accepts_database_dialects(client, database_dialect):
     assert upload(client).status_code == 201

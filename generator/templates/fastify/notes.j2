@@ -1,0 +1,10 @@
+Install: npm install fastify knex {{ database.node_package }}{% if auth_key == "token" %} jsonwebtoken @types/jsonwebtoken{% elif auth_key == "session" %} @fastify/cookie @fastify/session{% endif %}
+Register: await fastify.register({{ table.slug }}Routes, { prefix: "/{{ table.slug }}" })
+Environment: DATABASE_URL{% if auth_key == "token" %}, JWT_SECRET{% elif auth_key == "oauth" %}, OAUTH_USERINFO_URL (Node 18+){% elif auth_key == "apikey" %}, API_KEYS (comma separated){% endif %}
+Database dialect: {{ database.label }} (Knex client: {{ database.knex_client }})
+DATABASE_URL example: {{ database.node_url_example }}
+{% if auth_key == "session" %}
+Register @fastify/cookie and @fastify/session before the generated route plugin; set request.session.userId after login.
+{% endif %}
+For generated TypeScript tests, install tsx and run: npx tsx --test test_{{ module }}.ts
+Generated routes use Knex; Fastify JSON parsing is enabled by its default content-type parser.

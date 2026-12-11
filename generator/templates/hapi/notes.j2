@@ -1,0 +1,9 @@
+Install: npm install @hapi/hapi knex {{ database.node_package }}{% if auth_key == "token" %} jsonwebtoken{% endif %}
+Register: await server.register(require("./{{ module }}"))
+Environment: DATABASE_URL{% if auth_key == "token" %}, JWT_SECRET{% elif auth_key == "oauth" %}, OAUTH_USERINFO_URL (Node 18+){% elif auth_key == "apikey" %}, API_KEYS (comma separated){% elif auth_key == "session" %}, SESSION_SECRET (at least 32 characters){% endif %}
+Database dialect: {{ database.label }} (Knex client: {{ database.knex_client }})
+DATABASE_URL example: {{ database.node_url_example }}
+{% if auth_key == "session" %}
+Configure server.state("session", { encoding: "iron", password: process.env.SESSION_SECRET }); set the cookie payload userId after login.
+{% endif %}
+The generated plugin owns routes under /{{ table.slug }} and closes its Knex pool when the Hapi server stops.

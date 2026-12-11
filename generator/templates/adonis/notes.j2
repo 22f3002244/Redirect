@@ -1,0 +1,35 @@
+Install: npm install @adonisjs/core @adonisjs/lucid knex {{ database.node_package }}{% if auth_key == "token" %} jsonwebtoken @types/jsonwebtoken{% elif auth_key == "session" %} @adonisjs/session{% endif %}
+Database dialect: {{ database.label }} (Knex client: {{ database.knex_client }})
+DATABASE_URL example: {{ database.node_url_example }}
+{% if auth_key == "token" %}
+Environment: DATABASE_URL, JWT_SECRET
+{% elif auth_key == "oauth" %}
+Environment: DATABASE_URL, OAUTH_USERINFO_URL (Node 18+)
+{% elif auth_key == "apikey" %}
+Environment: DATABASE_URL, API_KEYS (comma separated); send the key in X-API-Key
+{% elif auth_key == "session" %}
+Environment: DATABASE_URL, SESSION_SECRET; configure AdonisJS session middleware.
+{% else %}
+Environment: DATABASE_URL
+{% endif %}
+Add these routes to start/routes.ts:
+import router from "@adonisjs/core/services/router"
+import {{ table.class_name }}Controller from "#controllers/{{ module }}"
+{% if "GET" in methods %}
+router.get("/{{ table.slug }}", [{{ table.class_name }}Controller, "index"])
+router.get("/{{ table.slug }}/:id", [{{ table.class_name }}Controller, "show"])
+{% endif %}
+{% if "POST" in methods %}
+router.post("/{{ table.slug }}", [{{ table.class_name }}Controller, "store"])
+{% endif %}
+{% if "PUT" in methods %}
+router.put("/{{ table.slug }}/:id", [{{ table.class_name }}Controller, "replace"])
+{% endif %}
+{% if "PATCH" in methods %}
+router.patch("/{{ table.slug }}/:id", [{{ table.class_name }}Controller, "update"])
+{% endif %}
+{% if "DELETE" in methods %}
+router.delete("/{{ table.slug }}/:id", [{{ table.class_name }}Controller, "destroy"])
+{% endif %}
+For generated tests, run them with the project's configured Japa test runner.
+Call closeGeneratedDatabase() during application shutdown to close the Knex pool.

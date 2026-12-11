@@ -1,0 +1,6 @@
+import { test } from "@japa/runner";
+
+test("the {{ table.slug }} route rejects unauthenticated requests", async ({ client }) => {
+  const response = await client.{{ test_method | lower }}("{{ adonis_test_url }}");
+  response.assertStatus(401);
+});
