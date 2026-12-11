@@ -1,4 +1,29 @@
+import pytest
+
+from app import _normalize_database_url
 from conftest import upload
+
+
+@pytest.mark.parametrize(
+    ("database_url", "expected"),
+    [
+        (
+            "postgres://user:password@host/database",
+            "postgresql+psycopg2://user:password@host/database",
+        ),
+        (
+            "postgresql://user:password@host/database",
+            "postgresql+psycopg2://user:password@host/database",
+        ),
+        (
+            "postgresql+psycopg://user:password@host/database",
+            "postgresql+psycopg://user:password@host/database",
+        ),
+        ("sqlite:///:memory:", "sqlite:///:memory:"),
+    ],
+)
+def test_database_url_uses_available_postgres_driver(database_url, expected):
+    assert _normalize_database_url(database_url) == expected
 
 
 def test_upload_rejects_bad_extension(client):

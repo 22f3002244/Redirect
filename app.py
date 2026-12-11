@@ -9,6 +9,15 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
+
+def _normalize_database_url(database_url):
+    if database_url.startswith("postgres://"):
+        return database_url.replace("postgres://", "postgresql+psycopg2://", 1)
+    if database_url.startswith("postgresql://"):
+        return database_url.replace("postgresql://", "postgresql+psycopg2://", 1)
+    return database_url
+
+
 def create_app(test_config=None):
     app = Flask(__name__)
     
@@ -25,9 +34,7 @@ def create_app(test_config=None):
     if not database_url:
         raise ValueError("DATABASE_URL environment variable must be set")
     
-    # Neon DB uses postgres:// but SQLAlchemy needs postgresql://
-    if database_url.startswith("postgres://"):
-        database_url = database_url.replace("postgres://", "postgresql://", 1)
+    database_url = _normalize_database_url(database_url)
     
     app.config["SQLALCHEMY_DATABASE_URI"] = database_url
     app.config["SQLALCHEMY_TRACK_MODIFICATIONS"] = False
